@@ -12,7 +12,7 @@ import { Facts, PageHead } from "@/components/Design";
 import { Icon, IconTile, type IconName } from "@/components/Icons";
 import { FluidTabs, usePreferences } from "@/components/Preferences";
 import { QuoteBox } from "@/components/QuoteBox";
-import { Badge, Banner, Button, Field, Skeleton, inputClass } from "@/components/ui";
+import { Badge, Banner, Button, Field, Skeleton, NumericInput, numericInputError, inputClass } from "@/components/ui";
 import { api, ApiError, sessionToken } from "@/lib/api";
 import { STATUS_LABEL, faDigits, formatDate, formatDays, formatGb, formatToman } from "@/lib/format";
 import { addJalaliDays, todayJalali } from "@/lib/jalali";
@@ -93,6 +93,10 @@ export default function SubscriptionDetailPage() {
     setQuote(null);
     setQuoteError("");
     if (!mode || !row || mode === "ban" || mode === "link") return;
+    if (mode === "increase" || mode === "decrease") {
+      const invalid = numericInputError(gb, {min:1,max:1_000_000,step:"0.000001"});
+      if (invalid) {setQuoteError(invalid);return;}
+    }
     if ((mode === "increase" || mode === "decrease") && !end && gb === row.traffic_cap_gb) {
       return;
     }
@@ -221,7 +225,7 @@ export default function SubscriptionDetailPage() {
   const status=<Badge tone={isActive?"ok":row.status.startsWith("banned")?"bad":"warn"}>{statusLabel||row.status}</Badge>;
   const identity=<div className="pc-identity">
     <IconTile name="layers"/>
-    <div className="min-w-0"><bdi dir="ltr" className="break-all font-bold">{row.username}</bdi><Button tone="ghost" onClick={()=>copyLink(row.username)} aria-label="کپی نام کاربری">{copied===row.username?"کپی شد":"کپی"}</Button><p className="pc-quiet">{row.product_name}</p></div>
+    <div className="min-w-0"><bdi dir="ltr" className="break-all font-bold">{row.username}</bdi><Button tone="ghost" onClick={()=>copyLink(row.username)} label="کپی نام کاربری">{copied===row.username?"کپی شد":"کپی"}</Button><p className="pc-quiet">{row.product_name}</p></div>
     <div className="ms-auto">{status}</div>
   </div>;
 
@@ -264,7 +268,7 @@ export default function SubscriptionDetailPage() {
         <section className="pc-card pc-form-card">
           <h2 className="pc-section-title">مشخصات جدید</h2>
           <Facts rows={[["سقف فعلی",formatGb(row.traffic_cap_gb)],["انقضای فعلی",<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>]]}/>
-          <Field label="سقف جدید (گیگ)"><input className={inputClass} type="number" min={1} step="0.000001" value={gb} disabled={pending||!!followUp||(mode==="increase"?policy?.allow_increase_gb===false:policy?.allow_decrease_gb===false)}
+          <Field label="سقف جدید (گیگ)"><NumericInput className={inputClass} min={1} max={1_000_000} step="0.000001" value={gb} disabled={pending||!!followUp||(mode==="increase"?policy?.allow_increase_gb===false:policy?.allow_decrease_gb===false)}
             onChange={e=>{setQuote(null);setGb(e.target.value);}}/></Field>
           <Field label="تاریخ پایان جدید">
             <Button tone="ghost" disabled={pending||!!followUp||(mode==="increase"?policy?.allow_increase_days===false:policy?.allow_decrease_days===false)} onClick={()=>setCalendarOpen(!calendarOpen)}><Icon name="calendar"/>

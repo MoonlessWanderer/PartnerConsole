@@ -175,7 +175,7 @@ function mountPartnerPage(f, pathname) {
   f.modules["@/components/Preferences"] = { FinancialValue: "FinancialValue", FluidTabs: "FluidTabs", usePreferences: () => ({ privacy: false }) };
   f.modules["@/components/PartnerSecurity"] = { PartnerSecurity: "PartnerSecurity" };
   f.modules["@/components/LedgerTable"] = { default: "LedgerPage" };
-  Object.assign(f.modules["@/components/ui"], { Field: "Field", Badge: "Badge" });
+  Object.assign(f.modules["@/components/ui"], { Field: "Field", Badge: "Badge", NumericInput: "NumericInput" });
   f.modules["@/components/Modal"] = { Modal: "Modal" };
   f.modules["react"].useEffect = effect => pendingEffects.push(effect);
   const originalState = f.modules["react"].useState;
@@ -236,7 +236,7 @@ test("wallet adjustment submits once and retains the partner identity from a par
   page.render();
   await page.load();
   page.mountAdjustment();
-  const [amount] = f.nodes(page.render(), (n) => n.type === "input" && n.props.required);
+  const [amount] = f.nodes(page.render(), (n) => n.type === "NumericInput" && n.props.required);
   amount.props.onChange({ target: { value: "4" } });
   const [form] = f.nodes(page.render(), (n) => n.type === "form");
   await form.props.onSubmit({ preventDefault() {} });

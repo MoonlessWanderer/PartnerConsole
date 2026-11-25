@@ -1,7 +1,20 @@
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+# Normalize only numeric form fields. Missing/null remains distinct from empty,
+# zero and invalid text; model limits and exact Decimal validation still apply.
+_NUMERIC_TRANSLATION = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩٫−", "01234567890123456789.-")
+
+
+class LocalizedNumericModel(BaseModel):
+    @field_validator("min_order_gb", "max_order_gb", "min_order_days", "max_order_days",
+                     "price_per_gb", "price_per_day", "traffic_cap_gb", "days", "sort_order", "amount",
+                     mode="before", check_fields=False)
+    @classmethod
+    def normalize_numeric_input(cls, value):
+        return value.translate(_NUMERIC_TRANSLATION).strip() if isinstance(value, str) else value
 
 
 class LoginIn(BaseModel):
@@ -27,7 +40,7 @@ class PanelUpdate(BaseModel):
     status: Literal["active", "disabled"] = "active"
 
 
-class ProductPolicyFields(BaseModel):
+class ProductPolicyFields(LocalizedNumericModel):
     model_config = ConfigDict(extra="forbid")
 
     description: str | None = Field(default=None, max_length=4000)
@@ -70,7 +83,7 @@ class ProductUpdate(ProductPolicyFields):
     active: bool = True
 
 
-class ProductPartnerUpdate(BaseModel):
+class ProductPartnerUpdate(LocalizedNumericModel):
     model_config = ConfigDict(extra="forbid")
 
     version: int = Field(ge=0)
@@ -79,7 +92,7 @@ class ProductPartnerUpdate(BaseModel):
     price_per_day: int | None = Field(default=None, ge=0, le=2**63-1)
 
 
-class OrderPresetIn(BaseModel):
+class OrderPresetIn(LocalizedNumericModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str = Field(min_length=1, max_length=120)
@@ -89,7 +102,7 @@ class OrderPresetIn(BaseModel):
     active: bool = True
 
 
-class OrderPresetUpdate(BaseModel):
+class OrderPresetUpdate(LocalizedNumericModel):
     model_config = ConfigDict(extra="forbid")
 
     version: int = Field(ge=1)
@@ -118,14 +131,14 @@ class PartnerUpdate(BaseModel):
     sales_suspended: bool = False
 
 
-class AdjustIn(BaseModel):
+class AdjustIn(LocalizedNumericModel):
     asset: Literal["toman", "gb", "days"]
     amount: Decimal
     product_id: int | None = None
     consent_token: str = Field(default='', max_length=4096)
 
 
-class ConfirmationIn(BaseModel):
+class ConfirmationIn(LocalizedNumericModel):
     consent_token: str = Field(default='', max_length=4096)
 
 
@@ -153,7 +166,7 @@ class ResolveOperationIn(BaseModel):
     seen_updated_at: str | None = Field(default=None, max_length=64)
 
 
-class QuoteIn(BaseModel):
+class QuoteIn(LocalizedNumericModel):
     username: str | None = None
     note: str | None = None
     action: Literal["create", "increase", "decrease", "delete", "reset_traffic"]

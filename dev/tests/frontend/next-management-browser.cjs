@@ -78,8 +78,11 @@ async function main() {
     await field(page,"توضیحات برای همکار").fill("توضیحات واقعی آزمایشگاهی");
     assert.equal(await page.getByRole("tab").count(),6);
     await tab(page,"محدودیت سفارش").click();
-    await field(page,"حداقل حجم قابل استفاده (گیگ)").fill("5.125");
-    await field(page,"حداکثر حجم قابل استفاده (گیگ)").fill("40");
+    await field(page,"حداقل حجم قابل استفاده (گیگ)").fill("نامعتبر");
+    assert.equal(await field(page,"حداقل حجم قابل استفاده (گیگ)").inputValue(),"نامعتبر");
+    assert.equal(await field(page,"حداقل حجم قابل استفاده (گیگ)").evaluate(input=>input.checkValidity()),false);
+    await field(page,"حداقل حجم قابل استفاده (گیگ)").fill("۵٫۱۲۵");
+    await field(page,"حداکثر حجم قابل استفاده (گیگ)").fill("٤٠");
     await field(page,"حداقل مدت (روز)").fill("7");
     await field(page,"حداکثر مدت (روز)").fill("90");
     await tab(page,"اطلاعات عمومی").click();
@@ -162,7 +165,7 @@ async function main() {
     await page.getByRole("button",{name:"بازنشانی رمز",exact:true}).first().waitFor();
     await tab(page,"حساب مالی").click();
     await page.getByRole("link",{name:"تعدیل موجودی تومان"}).click();
-    await field(page,"مقدار تعدیل (منفی برای کسر)").fill("12500");
+    await field(page,"مقدار تعدیل (منفی برای کسر)").fill("۱۲۵۰۰");
     const quote=await save(page,"admin/partners/"+partner.id+"/adjust/quote","POST",()=>btn(page,"دریافت پیش‌فاکتور").click());
     assert.equal(Number(quote.before),0);assert.equal(Number(quote.after),12500);
     assert.equal((await admin("partners/"+partner.id)).balance_toman,0);

@@ -120,7 +120,7 @@ function Detail({ id }: { id:string }) {
     {error&&!confirm&&<Banner>{error}</Banner>}
     {note&&<Banner tone="ok">{note}</Banner>}
     {!row ? !error&&<Skeleton/> : <>
-      <div className="pc-identity"><IconTile name="layers"/><div><bdi dir="ltr" className="break-all font-bold">{row.username}</bdi><Button tone="ghost" onClick={()=>copy(row.username)} aria-label="کپی نام کاربری">{copied===row.username?"کپی شد":"کپی"}</Button><p className="pc-quiet">{row.product_name}</p></div><div className="ms-auto">{badge(row)}</div></div>
+      <div className="pc-identity"><IconTile name="layers"/><div><bdi dir="ltr" className="break-all font-bold">{row.username}</bdi><Button tone="ghost" onClick={()=>copy(row.username)} label="کپی نام کاربری">{copied===row.username?"کپی شد":"کپی"}</Button><p className="pc-quiet">{row.product_name}</p></div><div className="ms-auto">{badge(row)}</div></div>
       <div className="pc-grid-two">
         <section className="pc-card"><h2 className="pc-section-title">مشخصات اشتراک</h2><Facts rows={[
           ["همکار",<bdi dir="ltr">{row.partner_username||"—"}</bdi>],["محصول",row.product_name||"—"],["پنل",row.panel_name||"—"],["سقف حجم",formatGb(row.traffic_cap_gb)],

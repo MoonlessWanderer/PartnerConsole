@@ -37,8 +37,10 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--evidence',required=True,type=Path)
     parser.add_argument('--dev',action='store_true')
+    parser.add_argument('--runtime-root',type=Path,help='Optional extracted runtime package to serve instead of working source')
     parser.add_argument('scripts', nargs='+')
     args=parser.parse_args(); evidence=args.evidence.resolve(); evidence.mkdir(parents=True,exist_ok=True)
+    runtime=args.runtime_root.resolve() if args.runtime_root else ROOT
     if not os.environ.get('PLAYWRIGHT_MODULE') or not os.environ.get('CHROME'):
         parser.error('PLAYWRIGHT_MODULE and CHROME required')
     admin='review_admin'; admin_password=secrets.token_urlsafe(24); partner='review_partner'; partner_password=secrets.token_urlsafe(24)
@@ -46,7 +48,7 @@ def main():
     test_env.update(PC_WEB=WEB,PC_API=API,PC_LAB=LAB,PC_ADMIN_USER=admin,PC_ADMIN_PASSWORD=admin_password,PC_PARTNER_USER=partner,PC_PARTNER_PASSWORD=partner_password,PC_EVIDENCE=str(evidence))
     with tempfile.TemporaryDirectory(prefix='pc-browser-',dir=ROOT.parent) as work, ExitStack() as cleanup:
         child_env={key:os.environ[key] for key in ('PATH','TMPDIR','TEMP','TMP','SYSTEMROOT') if key in os.environ}
-        child_env.update(PYTHONPATH=os.pathsep.join(map(str,(ROOT/'backend',ROOT/'dev'))),PYTHONDONTWRITEBYTECODE='1',DATABASE_URL=f'sqlite:///{work}/isolated.db',SECRET_KEY=secrets.token_hex(32),ADMIN_USERNAME=admin,ADMIN_PASSWORD=admin_password,PANEL_PRIVATE_ORIGINS=LAB,CORS_ORIGINS=WEB,API_RATE_LIMIT_PER_MINUTE='1000')
+        child_env.update(PYTHONPATH=os.pathsep.join(map(str,(runtime/'backend',ROOT/'dev'))),PYTHONDONTWRITEBYTECODE='1',DATABASE_URL=f'sqlite:///{work}/isolated.db',SECRET_KEY=secrets.token_hex(32),ADMIN_USERNAME=admin,ADMIN_PASSWORD=admin_password,PANEL_PRIVATE_ORIGINS=LAB,CORS_ORIGINS=WEB,API_RATE_LIMIT_PER_MINUTE='1000')
         def start(name,command,cwd,env,url):
             sink=cleanup.enter_context((evidence/f'{name}.log').open('wb'))
             process=subprocess.Popen(command,cwd=cwd,env=env,stdout=sink,stderr=subprocess.STDOUT)
@@ -59,7 +61,7 @@ def main():
         start('browser-panel',[sys.executable,'-m','uvicorn','v2lab.server:app','--host','127.0.0.1','--port','18788','--no-access-log'],work,child_env,LAB+'/openapi.json')
         start('browser-api',[sys.executable,'-m','uvicorn','app.main:app','--host','127.0.0.1','--port','18741','--no-access-log'],work,child_env,API+'/api/health')
         web_env=dict(os.environ,NEXT_TELEMETRY_DISABLED='1',NEXT_PUBLIC_API_BASE=API)
-        start('browser-web',[str(ROOT/'node_modules/.bin/next'),'dev' if args.dev else 'start','--hostname','127.0.0.1','--port','13741'],ROOT,web_env,WEB)
+        start('browser-web',[str(runtime/'node_modules/.bin/next'),'dev' if args.dev else 'start','--hostname','127.0.0.1','--port','13741'],runtime,web_env,WEB)
         with httpx.Client(base_url=API+'/api/',trust_env=False,timeout=20) as client:
             def call(path,body=None,token=None):
                 result=client.request('GET' if body is None else 'POST',path,json=body,headers={'Authorization':'Bearer '+token} if token else {})

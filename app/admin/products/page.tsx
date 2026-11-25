@@ -5,7 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { formatInt } from "@/lib/format";
 import { type ManagedProduct, type ProductSave, pageFor, productStatus } from "@/lib/management";
-import { Banner, Button, Field, inputClass } from "@/components/ui";
+import { Banner, Button, Field, NumericInput, inputClass } from "@/components/ui";
 import { ActionLink, Facts, PageHead, ResponsiveTable } from "@/components/Design";
 import { ManagementLoading, Money, Pagination, ProductBadge, PrivacyGate } from "@/components/Management";
 import { usePreferences } from "@/components/Preferences";
@@ -132,8 +132,8 @@ function ProductCreate() {
           <p className="pc-quiet">دامنه باید از اعتبارسنجی email:strict پنل عبور کند.</p>
           <Field label="توضیحات اختیاری برای همکار"><textarea className={inputClass} maxLength={4000} value={form.description} rows={3} onChange={e=>setForm({...form,description:e.target.value})}/></Field>
           <PrivacyGate><div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="تومان هر گیگ"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" value={form.price_per_gb} onChange={e=>setForm({...form,price_per_gb:e.target.value})} required/></Field>
-            <Field label="تومان هر روز"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" value={form.price_per_day} onChange={e=>setForm({...form,price_per_day:e.target.value})} required/></Field>
+            <Field label="تومان هر گیگ"><NumericInput className={inputClass+" pc-financial-input"} min="0" max="9223372036854775807" step="1" value={form.price_per_gb} onChange={e=>setForm({...form,price_per_gb:e.target.value})} required/></Field>
+            <Field label="تومان هر روز"><NumericInput className={inputClass+" pc-financial-input"} min="0" max="9223372036854775807" step="1" value={form.price_per_day} onChange={e=>setForm({...form,price_per_day:e.target.value})} required/></Field>
           </div></PrivacyGate>
           <Field label="وضعیت"><select className={inputClass} value={form.active?"active":"disabled"} onChange={e=>setForm({...form,active:e.target.value==="active"})}><option value="active">فعال</option><option value="disabled">غیرفعال</option></select></Field>
         </fieldset>

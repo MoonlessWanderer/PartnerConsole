@@ -5,7 +5,7 @@ import { useParams, useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { formatDays, formatGb, formatInt } from "@/lib/format";
 import { operationLabels, type ManagedProduct, type PartnerProductRelation, type Permission, type Preset, type ProductSave, type ProductPatch } from "@/lib/management";
-import { Badge, Banner, Button, Field, inputClass } from "@/components/ui";
+import { Badge, Banner, Button, Field, NumericInput, inputClass } from "@/components/ui";
 import { Facts, PageHead } from "@/components/Design";
 import { ManagementLoading, PrivacyGate, ProductBadge, RelationEditor } from "@/components/Management";
 import { FluidTabs, usePreferences } from "@/components/Preferences";
@@ -51,9 +51,9 @@ function PresetEditor({productId,preset,onSaved,onDeleted}:{productId:number;pre
     <fieldset className="space-y-3" disabled={pending}>
       <Field label="عنوان الگو"><input className={inputClass} required maxLength={120} value={title} onChange={e=>setTitle(e.target.value)}/></Field>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="حجم سفارش (گیگ)"><input className={inputClass} min="1" max="1000000" step="0.000001" type="number" required value={gb} onChange={e=>setGb(e.target.value)}/></Field>
-        <Field label="مدت سفارش (روز)"><input className={inputClass} min="1" max="3650" step="1" type="number" required value={days} onChange={e=>setDays(e.target.value)}/></Field>
-        <Field label="ترتیب نمایش"><input className={inputClass} min="0" step="1" type="number" required value={order} onChange={e=>setOrder(e.target.value)}/></Field>
+        <Field label="حجم سفارش (گیگ)"><NumericInput className={inputClass} min="1" max="1000000" step="0.000001" required value={gb} onChange={e=>setGb(e.target.value)}/></Field>
+        <Field label="مدت سفارش (روز)"><NumericInput className={inputClass} min="1" max="3650" step="1" required value={days} onChange={e=>setDays(e.target.value)}/></Field>
+        <Field label="ترتیب نمایش"><NumericInput className={inputClass} min="0" max="2147483647" step="1" required value={order} onChange={e=>setOrder(e.target.value)}/></Field>
         <label className="flex gap-3 items-center py-2"><input type="checkbox" checked={active} onChange={e=>setActive(e.target.checked)}/>فعال برای نمایش</label>
       </div>
     </fieldset>
@@ -162,8 +162,8 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
       <PrivacyGate><form className="pc-card pc-form-card" onSubmit={formSubmit(()=>save({price_per_gb:rates.price_per_gb.trim(),price_per_day:rates.price_per_day.trim()},"rates"))}>
         <h2 className="pc-section-title">تعرفهٔ پایه</h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="تومان هر گیگابایت"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" required disabled={pending} value={rates.price_per_gb} onChange={e=>setRates({...rates,price_per_gb:e.target.value})}/></Field>
-          <Field label="تومان هر روز"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" required disabled={pending} value={rates.price_per_day} onChange={e=>setRates({...rates,price_per_day:e.target.value})}/></Field>
+          <Field label="تومان هر گیگابایت"><NumericInput className={inputClass+" pc-financial-input"} min="0" max="9223372036854775807" step="1" required disabled={pending} value={rates.price_per_gb} onChange={e=>setRates({...rates,price_per_gb:e.target.value})}/></Field>
+          <Field label="تومان هر روز"><NumericInput className={inputClass+" pc-financial-input"} min="0" max="9223372036854775807" step="1" required disabled={pending} value={rates.price_per_day} onChange={e=>setRates({...rates,price_per_day:e.target.value})}/></Field>
         </div>
         <p className="pc-quiet">تعرفهٔ پایه در صورت ارث‌بری استفاده می‌شود. نرخ اختصاصی صفر معتبر است.</p>
         <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={pending||privacy}>ذخیرهٔ تعرفهٔ پایه</Button>
@@ -175,7 +175,7 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
       <form className="pc-card pc-form-card" onSubmit={saveLimits}>
         <h2 className="pc-section-title">محدودیت سفارش و تمدید</h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {(["min_order_gb","max_order_gb","min_order_days","max_order_days"] as const).map((key,i)=><Field key={key} label={["حداقل حجم قابل استفاده (گیگ)","حداکثر حجم قابل استفاده (گیگ)","حداقل مدت (روز)","حداکثر مدت (روز)"][i]}><input className={inputClass} id={"limit-"+key} type="number" placeholder="بدون محدودیت اضافه" disabled={pending} min={key.endsWith("_gb")?"0.000001":"1"} max={key.endsWith("_gb")?"1000000":"3650"} step={key.endsWith("_gb")?"0.000001":"1"} value={limits[key]} aria-invalid={limitError?.field===key} aria-describedby={limitError?.field===key?"limit-error":undefined} onChange={e=>{setLimitError(null);setLimits({...limits,[key]:e.target.value});}}/></Field>)}
+          {(["min_order_gb","max_order_gb","min_order_days","max_order_days"] as const).map((key,i)=><Field key={key} label={["حداقل حجم قابل استفاده (گیگ)","حداکثر حجم قابل استفاده (گیگ)","حداقل مدت (روز)","حداکثر مدت (روز)"][i]}><NumericInput className={inputClass} id={"limit-"+key} placeholder="بدون محدودیت اضافه" disabled={pending} min={key.endsWith("_gb")?"0.000001":"1"} max={key.endsWith("_gb")?"1000000":"3650"} step={key.endsWith("_gb")?"0.000001":"1"} value={limits[key]} aria-invalid={limitError?.field===key} aria-describedby={limitError?.field===key?"limit-error":undefined} onChange={e=>{setLimitError(null);setLimits({...limits,[key]:e.target.value});}}/></Field>)}
         </div>
         {limitError&&<div id="limit-error"><Banner>{limitError.message}</Banner></div>}
         <Banner tone="warn">در تمدید، این حدود تنها بر بُعد افزوده‌شده و باقیماندهٔ پس از عملیات اعمال می‌شوند. مقدار خالی یعنی بدون محدودیت تجاری اضافه؛ حدود فنی همچنان برقرار است.</Banner>

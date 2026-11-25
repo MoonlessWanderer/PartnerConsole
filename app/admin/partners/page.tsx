@@ -6,7 +6,7 @@ import { api, ApiError, sessionToken } from "@/lib/api";
 import { faDigits, formatAmount, formatDate, formatDays, formatGb, formatInt, formatToman, STATUS_LABEL } from "@/lib/format";
 import { type ManagedPartner, type PartnerDetail, type PartnerProductRelation, type PartnerProductCredit, pageFor, partnerStatus } from "@/lib/management";
 import type { SubscriptionRow } from "@/lib/types";
-import { Badge, Banner, Button, Field, inputClass } from "@/components/ui";
+import { Badge, Banner, Button, Field, NumericInput, inputClass } from "@/components/ui";
 import { ActionLink, Facts, PageHead, ResponsiveTable, Wallet } from "@/components/Design";
 import { ManagementLoading, Money, Pagination, PartnerBadge, PrivacyGate, ProductBadge, RelationEditor } from "@/components/Management";
 import { FinancialValue, FluidTabs, usePreferences } from "@/components/Preferences";
@@ -291,7 +291,7 @@ function Adjustment({initial,context,wallet,initialProduct}:{initial:PartnerDeta
         <h2 className="pc-section-title">تعدیل دارایی</h2>
         {!wallet?<><Field label="نوع دارایی"><select className={inputClass} value={asset} onChange={e=>setAsset(e.target.value as typeof asset)}><option value="gb">اعتبار حجم محصول</option><option value="days">اعتبار روز محصول</option></select></Field>
           <Field label="محصول"><select className={inputClass} required value={productId} onChange={e=>setProductId(Number(e.target.value))}><option value={0} disabled>انتخاب محصول</option>{selected.credits.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></Field></>:<Facts rows={[["نوع دارایی","تومان سراسری"]]}/>}
-        <Field label="مقدار تعدیل (منفی برای کسر)"><input className={inputClass+" pc-financial-input"} dir="ltr" type="number" step={kind==="gb"?"0.000001":"1"} required value={amount} onChange={e=>setAmount(e.target.value)}/></Field>
+        <Field label="مقدار تعدیل (منفی برای کسر)"><NumericInput className={inputClass+" pc-financial-input"} dir="ltr" inputMode="decimal" step={kind==="gb"?"0.000001":"1"} required value={amount} onChange={e=>setAmount(e.target.value)}/></Field>
         <div className="flex gap-2 flex-wrap"><Button type="submit" disabled={pending||privacy||(!wallet&&!productId)}>{pending?"در حال بررسی…":"دریافت پیش‌فاکتور"}</Button><ActionLink secondary href={back}>بازگشت</ActionLink></div>
       </form>
       <section className="pc-card space-y-3"><h2 className="pc-section-title">ماندهٔ فعلی</h2><Facts rows={[["همکار",<bdi dir="ltr">{selected.username}</bdi>],["مانده فعلی",<FinancialValue>{current==null?"—":exactAsset(kind,current)}</FinancialValue>]]}/><Banner tone="warn">تغییر فقط پس از تأیید پیش‌فاکتور در دفترکل ثبت می‌شود.</Banner></section>

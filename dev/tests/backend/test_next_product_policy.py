@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.api import admin, partner as partner_api
 from app.core.database import Base, make_engine
 from app.core.errors import AppError
-from app.models import Panel, Partner, PartnerProductCredit, PartnerProductPolicy, Product, Subscription
+from app.models import AdminUser, Panel, Partner, PartnerProductCredit, PartnerProductPolicy, Product, Subscription
 from app.schemas.dto import OrderPresetIn, OrderPresetUpdate, PartnerUpdate, ProductPartnerUpdate, ProductUpdate
 from app.services.billing import gb_to_bytes
 from app.services.product_edit import update_product_fields
@@ -83,7 +83,7 @@ def test_shared_relation_zero_rates_inheritance_and_archive_preserves_assets(db)
         admin.update_product_partner(product.id, owner.id, ProductPartnerUpdate(version=first["version"], price_per_day=7), session)
     assert conflict.value.status_code == 409
     session.rollback()
-    credits = admin.get_partner(owner.id, session)["credits"]
+    credits = admin.get_partner(owner.id, session, AdminUser(id=1, username="fixture_viewer", password_hash="fixture"))["credits"]
     assert next(item for item in credits if item["id"] == product.id)["relation"] == second_edit
     policies = session.scalars(select(PartnerProductPolicy)).all()
     assert len(policies) == 1
@@ -126,7 +126,7 @@ def test_exact_remaining_bounds_independent_dimensions_and_sales_suspension(db):
     ensure_operation(policy, "increase", gb_changed=True)
     with pytest.raises(AppError):
         ensure_operation(policy, "increase", gb_changed=True, days_changed=True)
-    admin.update_partner(owner.id, PartnerUpdate(version=owner.version, sales_suspended=True, admin_note="private fixture"), session)
+    admin.update_partner(owner.id, PartnerUpdate(version=owner.version, sales_suspended=True, admin_note="private fixture"), session, AdminUser(id=1, username="fixture_viewer", password_hash="fixture"))
     suspended = resolve_policy(session, product, owner)
     for action in ("create", "increase", "reset_traffic"):
         with pytest.raises(AppError):
@@ -134,7 +134,7 @@ def test_exact_remaining_bounds_independent_dimensions_and_sales_suspension(db):
     for action in ("decrease", "delete", "reset_link"):
         ensure_operation(suspended, action, gb_changed=True)
     assert all("admin_note" not in item for item in partner_api._catalog(session, owner.id))
-    assert admin.get_partner(owner.id, session)["admin_note"] == "private fixture"
+    assert admin.get_partner(owner.id, session, AdminUser(id=1, username="fixture_viewer", password_hash="fixture"))["admin_note"] == "private fixture"
     assert not suspended.can_create
     with pytest.raises(ValidationError):
         ProductUpdate(version=product.version, min_order_days=0)

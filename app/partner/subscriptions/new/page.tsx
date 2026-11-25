@@ -8,7 +8,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { JalaliDateField } from "@/components/JalaliDateField";
 import { PurchaseWalletBreakdown } from "@/components/PurchaseWalletBreakdown";
 import { FinancialValue, usePreferences } from "@/components/Preferences";
-import { Skeleton, Banner } from "@/components/ui";
+import { Skeleton, Banner, NumericInput, numericInputError } from "@/components/ui";
 import styles from "@/components/SubscriptionPurchase.module.css";
 import { api, ApiError, sessionToken } from "@/lib/api";
 import { formatDate, formatDays, formatGb, formatToman } from "@/lib/format";
@@ -50,9 +50,7 @@ function NewSubscriptionForm() {
   const quote = review?.request === request ? review.quote : undefined;
   const quoteError = review?.request === request ? review.error : undefined;
   const product = products?.find((item) => item.id === draft.product_id);
-  const volume = Number(draft.traffic_cap_gb);
-  const canQuote = !!product && validUsername.test(draft.username) && Number.isFinite(volume) && /^\d+(?:\.\d{1,6})?$/.test(draft.traffic_cap_gb) &&
-    volume >= 1 && volume <= 1_000_000 && !!parseJalali(draft.end_date) && draft.end_date > today;
+  const canQuote = !!product && validUsername.test(draft.username) && !numericInputError(draft.traffic_cap_gb,{min:1,max:1_000_000,step:"0.000001",required:true}) && !!parseJalali(draft.end_date) && draft.end_date > today;
   const inputsLocked = pending || Boolean(followUp);
   const dirty = Boolean(draft.username || draft.note || draft.end_date) ||
     draft.traffic_cap_gb !== initialTrafficGb || draft.product_id !== (products?.[0]?.id ?? 0);
@@ -179,7 +177,7 @@ function NewSubscriptionForm() {
               </div>
               <div className={styles.field}>
                 <label htmlFor="purchase-volume">حجم (گیگ)</label>
-                <input id="purchase-volume" type="number" min={1} max={1_000_000} step="0.000001" required
+                <NumericInput id="purchase-volume" min={1} max={1_000_000} step="0.000001" required
                   value={draft.traffic_cap_gb} onChange={(event) => change("traffic_cap_gb", event.target.value)} />
               </div>
             </div>

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { api } from "@/lib/api";
 import { formatInt, formatToman } from "@/lib/format";
 import { productStatus, productStatusLabels, partnerStatus, partnerStatusLabels, type ManagedProduct, type ManagedPartner, type PartnerProductRelation, type RelationPatch } from "@/lib/management";
-import { Badge, Banner, Button, Field, inputClass } from "@/components/ui";
+import { Badge, Banner, Button, Field, NumericInput, inputClass } from "@/components/ui";
 import { FinancialValue, usePreferences } from "@/components/Preferences";
 
 export function ProductBadge({product}: {product: Pick<ManagedProduct,"archived"|"active">}) {
@@ -91,8 +91,8 @@ export function RelationEditor({productId,relation,title,mode="both",onSaved}:{
     </select></Field>}
     {mode!=="access" && <>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="نرخ اختصاصی هر گیگ (تومان)"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" placeholder="ارث‌بری نرخ پایه" value={gb} onChange={e=>setGb(e.target.value)} disabled={pending||privacy}/></Field>
-        <Field label="نرخ اختصاصی هر روز (تومان)"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" placeholder="ارث‌بری نرخ پایه" value={days} onChange={e=>setDays(e.target.value)} disabled={pending||privacy}/></Field>
+        <Field label="نرخ اختصاصی هر گیگ (تومان)"><NumericInput className={inputClass+" pc-financial-input"} min="0" max="9223372036854775807" step="1" placeholder="ارث‌بری نرخ پایه" value={gb} onChange={e=>setGb(e.target.value)} disabled={pending||privacy}/></Field>
+        <Field label="نرخ اختصاصی هر روز (تومان)"><NumericInput className={inputClass+" pc-financial-input"} min="0" max="9223372036854775807" step="1" placeholder="ارث‌بری نرخ پایه" value={days} onChange={e=>setDays(e.target.value)} disabled={pending||privacy}/></Field>
       </div>
       <p className="pc-quiet">نرخ مؤثر فعلی: <Money value={relation.effective_price_per_gb}/> / گیگ · <Money value={relation.effective_price_per_day}/> / روز</p>
     </>}
