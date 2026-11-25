@@ -41,6 +41,7 @@ from app.services.panels import (
     plan_warnings,
 )
 from app.services.billing import dec_str
+from app.services.reporting import wallet_identity
 from app.services.present import present_ledger, present_panel, present_preset, present_product, present_subscription
 from app.services.product_edit import conflict, nonblank, update_product_fields
 from app.services.product_policy import (EffectivePolicy, LIMIT_FIELDS, lock_product, relation_view, resolve_policy,
@@ -419,9 +420,9 @@ def _partner_view(partner: Partner, subscription_count: int) -> dict:
     }
 
 
-def _partner_detail(db: Session, partner: Partner) -> dict:
+def _partner_detail(db: Session, partner: Partner, viewer: AdminUser) -> dict:
     count = db.scalar(select(func.count()).select_from(Subscription).where(Subscription.partner_id == partner.id)) or 0
-    return {**_partner_view(partner, count), "credits": _partner_credits(db, partner)}
+    return {**_partner_view(partner, count), **wallet_identity("admin", viewer.id, partner.id, partner.balance_toman), "credits": _partner_credits(db, partner)}
 
 
 @router.post("/partners")
@@ -443,16 +444,16 @@ def create_partner(body: PartnerIn, db: Session = Depends(get_db), _: AdminUser 
 
 
 @router.get("/partners/{partner_id}")
-def get_partner(partner_id: int, db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+def get_partner(partner_id: int, db: Session = Depends(get_db), admin: AdminUser = Depends(current_admin)):
     partner = db.get(Partner, partner_id)
     if partner is None:
         raise AppError("همکار پیدا نشد", 404)
-    return _partner_detail(db, partner)
+    return _partner_detail(db, partner, admin)
 
 
 @router.patch("/partners/{partner_id}")
 def update_partner(partner_id: int, body: PartnerUpdate, db: Session = Depends(get_db),
-                   _: AdminUser = Depends(current_admin)):
+                   admin: AdminUser = Depends(current_admin)):
     partner = db.scalar(row_lock(db, select(Partner).where(Partner.id == partner_id)))
     if partner is None:
         raise AppError("همکار پیدا نشد", 404)
@@ -471,7 +472,7 @@ def update_partner(partner_id: int, body: PartnerUpdate, db: Session = Depends(g
         partner.updated_at = utcnow()
     try:
         db.flush()
-        result = _partner_detail(db, partner)
+        result = _partner_detail(db, partner, admin)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -610,7 +611,9 @@ def ban_subscription(sub_id: int, db: Session = Depends(get_db), admin: AdminUse
         updated = set_subscription_ban(
             db, sub_id=sub_id, partner_id=None, banned=True, actor=_admin_actor(admin), gateway=gateway
         )
-    return present_subscription(updated)
+    result = present_subscription(updated)
+    db.commit()
+    return result
 
 
 @router.post("/subscriptions/{sub_id}/unban")
@@ -620,7 +623,9 @@ def unban_subscription(sub_id: int, db: Session = Depends(get_db), admin: AdminU
         updated = set_subscription_ban(
             db, sub_id=sub_id, partner_id=None, banned=False, actor=_admin_actor(admin), gateway=gateway
         )
-    return present_subscription(updated)
+    result = present_subscription(updated)
+    db.commit()
+    return result
 
 
 @router.post("/subscriptions/{sub_id}/note")

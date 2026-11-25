@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { formatInt, formatToman } from "@/lib/format";
 import { productStatus, productStatusLabels, partnerStatus, partnerStatusLabels, type ManagedProduct, type ManagedPartner, type PartnerProductRelation, type RelationPatch } from "@/lib/management";
@@ -43,31 +43,43 @@ export function RelationEditor({productId,relation,title,mode="both",onSaved}:{
   productId:number; relation:PartnerProductRelation; title:ReactNode;
   mode?:"both"|"rates"|"access"; onSaved:(value:PartnerProductRelation)=>void;
 }) {
-  const [access,setAccess]=useState<"default"|"allow"|"deny">(relation.purchase_allowed===null?"default":relation.purchase_allowed?"allow":"deny");
+  const accessValue=(value:boolean|null):"default"|"allow"|"deny"=>value===null?"default":value?"allow":"deny";
+  const [baseline,setBaseline]=useState(relation);
+  const [access,setAccess]=useState<"default"|"allow"|"deny">(accessValue(relation.purchase_allowed));
   const [gb,setGb]=useState(relation.price_per_gb==null?"":String(relation.price_per_gb));
   const [days,setDays]=useState(relation.price_per_day==null?"":String(relation.price_per_day));
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [pending,setPending]=useState(false);
   const {privacy}=usePreferences();
+  const inFlight=useRef(false);
+  const dirty=(mode!=="rates"&&access!==accessValue(baseline.purchase_allowed))||
+    (mode!=="access"&&(gb!==(baseline.price_per_gb==null?"":String(baseline.price_per_gb))||
+      days!==(baseline.price_per_day==null?"":String(baseline.price_per_day))));
+  const stale=baseline.version!==relation.version;
+  function useIncoming(value:PartnerProductRelation){
+    setBaseline(value);setAccess(accessValue(value.purchase_allowed));
+    setGb(value.price_per_gb==null?"":String(value.price_per_gb));
+    setDays(value.price_per_day==null?"":String(value.price_per_day));
+  }
+  useEffect(()=>{if(stale&&!dirty)useIncoming(relation);},[relation,stale,dirty]);
 
-  const rate = (raw:string)=>raw.trim()===""?null:Number(raw);
+  const rate = (raw:string)=>raw.trim()===""?null:raw.trim();
   async function save(e:FormEvent) {
     e.preventDefault();
-    if(pending||((mode==="rates"||mode==="both")&&privacy)) return;
+    if(inFlight.current||stale||((mode==="rates"||mode==="both")&&privacy)) return;
     setError("");setNotice("");
-    const body:RelationPatch&{version:number}={version:relation.version};
+    const body:RelationPatch&{version:number}={version:baseline.version};
     if(mode!=="rates")body.purchase_allowed=access==="default"?null:access==="allow";
     if(mode!=="access"){body.price_per_gb=rate(gb);body.price_per_day=rate(days);}
-    setPending(true);
+    inFlight.current=true;setPending(true);
     try {
       const saved=await api<PartnerProductRelation>(`/admin/products/${productId}/partners/${relation.partner_id}`,{method:"PATCH",body});
       onSaved(saved);
-      if(mode!=="rates")setAccess(saved.purchase_allowed===null?"default":saved.purchase_allowed?"allow":"deny");
-      if(mode!=="access"){setGb(saved.price_per_gb==null?"":String(saved.price_per_gb));setDays(saved.price_per_day==null?"":String(saved.price_per_day));}
+      useIncoming(saved);
       setNotice("تنظیمات همین رابطه ذخیره شد.");
     } catch(err) { setError(err instanceof Error?err.message:"ذخیرهٔ رابطهٔ همکار ناموفق بود."); }
-    finally {setPending(false);}
+    finally {inFlight.current=false;setPending(false);}
   }
 
   return <form className="pc-card pc-form-card space-y-3" onSubmit={save}>
@@ -78,13 +90,14 @@ export function RelationEditor({productId,relation,title,mode="both",onSaved}:{
       <option value="default">ارث‌بری سیاست محصول</option><option value="allow">اجازهٔ اختصاصی</option><option value="deny">عدم اجازهٔ اختصاصی</option>
     </select></Field>}
     {mode!=="access" && <>
-      <div className="pc-form-pair">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="نرخ اختصاصی هر گیگ (تومان)"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" placeholder="ارث‌بری نرخ پایه" value={gb} onChange={e=>setGb(e.target.value)} disabled={pending||privacy}/></Field>
         <Field label="نرخ اختصاصی هر روز (تومان)"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" placeholder="ارث‌بری نرخ پایه" value={days} onChange={e=>setDays(e.target.value)} disabled={pending||privacy}/></Field>
       </div>
       <p className="pc-quiet">نرخ مؤثر فعلی: <Money value={relation.effective_price_per_gb}/> / گیگ · <Money value={relation.effective_price_per_day}/> / روز</p>
     </>}
     {error && <Banner>{error}</Banner>}{notice&&<Banner tone="ok">{notice}</Banner>}
-    <Button type="submit" disabled={pending||(mode!=="access"&&privacy)}>{pending?"در حال ذخیره…":"ذخیرهٔ تنظیمات"}</Button>
+    {stale&&dirty&&<Banner tone="warn">این رابطه تغییر کرده است. پیش‌نویس شما نگه داشته شده؛ پیش از ذخیره باید نسخهٔ تازه را دریافت کنید. <Button tone="ghost" onClick={()=>{useIncoming(relation);setError("");setNotice("");}}>استفاده از نسخهٔ تازه</Button></Banner>}
+    <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={pending||stale||(mode!=="access"&&privacy)}>{pending?"در حال ذخیره…":"ذخیرهٔ تنظیمات"}</Button>
   </form>;
 }

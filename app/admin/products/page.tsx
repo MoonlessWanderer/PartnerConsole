@@ -100,7 +100,7 @@ function ProductCreate() {
     if(inFlight.current||!form.panel_id||!form.plan_id||privacy)return;
     inFlight.current=true;setSaving(true);setError("");
     try {
-      const data=await api<ProductSave>(root,{method:"POST",body:{...form,price_per_gb:Number(form.price_per_gb),price_per_day:Number(form.price_per_day),description:form.description.trim()||null}});
+      const data=await api<ProductSave>(root,{method:"POST",body:{...form,price_per_gb:form.price_per_gb.trim(),price_per_day:form.price_per_day.trim(),description:form.description.trim()||null}});
       setWarnings(data.warnings||[]);
       setSavedId(data.product.id);
       if(!data.warnings?.length)router.push(root+"/"+data.product.id+suffix);
@@ -127,11 +127,11 @@ function ProductCreate() {
           </select></Field>
           {planError&&<><Banner>{planError}</Banner><Button tone="ghost" onClick={()=>void loadPlans(form.panel_id)}>تلاش مجدد</Button></>}
           {!plansLoading&&!planError&&form.panel_id>0&&plans.length===0&&<p className="pc-quiet">پلنی برای این پنل دریافت نشد.</p>}
-          <Field label="نام نمایشی"><input className={inputClass} value={form.name} onChange={e=>setForm({...form,name:e.target.value})} required/></Field>
-          <Field label="دامنهٔ اشتراک‌های جدید بدون @"><input dir="ltr" className={inputClass} value={form.email_domain} onChange={e=>setForm({...form,email_domain:e.target.value})} placeholder="gold.example.com" required/></Field>
+          <Field label="نام نمایشی"><input className={inputClass} maxLength={120} value={form.name} onChange={e=>setForm({...form,name:e.target.value})} required/></Field>
+          <Field label="دامنهٔ اشتراک‌های جدید بدون @"><input dir="ltr" className={inputClass} maxLength={200} value={form.email_domain} onChange={e=>setForm({...form,email_domain:e.target.value})} placeholder="gold.example.com" required/></Field>
           <p className="pc-quiet">دامنه باید از اعتبارسنجی email:strict پنل عبور کند.</p>
-          <Field label="توضیحات اختیاری برای همکار"><textarea className={inputClass} value={form.description} rows={3} onChange={e=>setForm({...form,description:e.target.value})}/></Field>
-          <PrivacyGate><div className="pc-form-pair">
+          <Field label="توضیحات اختیاری برای همکار"><textarea className={inputClass} maxLength={4000} value={form.description} rows={3} onChange={e=>setForm({...form,description:e.target.value})}/></Field>
+          <PrivacyGate><div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="تومان هر گیگ"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" value={form.price_per_gb} onChange={e=>setForm({...form,price_per_gb:e.target.value})} required/></Field>
             <Field label="تومان هر روز"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" value={form.price_per_day} onChange={e=>setForm({...form,price_per_day:e.target.value})} required/></Field>
           </div></PrivacyGate>

@@ -19,7 +19,7 @@ from sqlalchemy import select
 
 from app.core.errors import AppError
 from app.integrations.v2board import V2BoardClient
-from app.models import PanelOperation, Subscription
+from app.models import PanelOperation, Subscription, WalletLedger
 from app.services import money_sync
 from app.services.present import present_live
 from app.services.subscriptions import (
@@ -204,6 +204,7 @@ def test_foreign_user_at_our_id_is_never_touched_and_money_returns(db, sim, kind
     (uid,) = sim.users
     snapshot = _foreign(sim, uid)
     before = _money(db, partner_id, product_id)
+    ledger_before = db.scalars(select(WalletLedger.id).order_by(WalletLedger.id)).all()
     start = _mutations(sim)
     with pytest.raises(AppError) as caught:
         run(gateway(sim))
@@ -211,8 +212,18 @@ def test_foreign_user_at_our_id_is_never_touched_and_money_returns(db, sim, kind
     assert _mutations(sim) == start
     assert sim.users[uid] == snapshot
     op = _op(db, kind)
-    assert op.status == "failed", op.last_error
-    assert "متعلق" in (op.last_error or "")
+    if kind == "renewal":
+        # Time-only extension did not require a pre-debit usage counter;
+        # ownership is still checked before sending and compensation applies.
+        assert op.status == "failed", op.last_error
+        assert "متعلق" in (op.last_error or "")
+    else:
+        # Operations requiring live usage now reject the foreign identity
+        # before opening an operation or moving any credit/money at all.
+        assert op is None
+        assert "متعلق" in caught.value.message
+        assert db.scalars(select(WalletLedger.id).order_by(WalletLedger.id)).all() == ledger_before
+        assert _rollbacks(db) == 0
     assert _money(db, partner_id, product_id) == before
     db.rollback()
     assert db.scalar(select(Subscription.id)) is not None

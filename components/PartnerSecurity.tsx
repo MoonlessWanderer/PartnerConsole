@@ -5,7 +5,7 @@ import { api, clearSession, sessionToken } from "@/lib/api";
 import { ADMIN_ENTRY } from "@/lib/adminEntry";
 import { formatInt } from "@/lib/format";
 import { Icon, IconTile } from "@/components/Icons";
-import { Badge, Banner, Button, Card, inputClass } from "@/components/ui";
+import { Skeleton, Badge, Banner, Button, Card, inputClass } from "@/components/ui";
 import { Modal } from "@/components/Modal";
 import { Facts, PageHead } from "@/components/Design";
 import { FluidTabs, PreferenceControls } from "@/components/Preferences";
@@ -148,7 +148,7 @@ function SecurityPanel({ role, partnerId }: { role: Role; partnerId?: number }) 
   return <div className="space-y-4">
     {notice && <Banner tone="ok">{notice}</Banner>}
     {error && <Card><Banner>{error}</Banner><div className="mt-3"><Button tone="ghost" onClick={() => void refresh()}>تلاش دوباره</Button></div></Card>}
-    {!data && loading && <Card className="pc-quiet" ><p role="status" aria-live="polite">در حال دریافت اطلاعات حساب و نشست‌ها…</p></Card>}
+    {!data && loading && <Skeleton label="در حال دریافت اطلاعات حساب و نشست‌ها…"/>}
     {data && <>
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -225,7 +225,7 @@ export function AccountPage({ role }: { role: Role }) {
     <FluidTabs items={tabs} value={tab} onChange={key => setTab(key as typeof tab)} idPrefix="account" />
     <section role="tabpanel" id="account-panel-profile" aria-labelledby="account-tab-profile" hidden={tab !== "profile"}>
       <Card><div className="flex items-center gap-3 mb-4"><IconTile name="user" /><h2 className="font-bold">اطلاعات حساب</h2></div>
-        {error ? <Banner>{error}</Banner> : profile ? <Facts rows={[["نام کاربری", <bdi key="name">{profile.username}</bdi>], ["نقش", role === "admin" ? "مدیر" : "همکار"], ...(profile.display_name ? [["نام نمایشی", profile.display_name] as [string, string]] : [])]} /> : <p className="pc-quiet" role="status">در حال دریافت اطلاعات حساب…</p>}
+        {error ? <Banner>{error}</Banner> : profile ? <Facts rows={[["نام کاربری", <bdi key="name">{profile.username}</bdi>], ["نقش", role === "admin" ? "مدیر" : "همکار"], ...(profile.display_name ? [["نام نمایشی", profile.display_name] as [string, string]] : [])]} /> : <Skeleton label="در حال دریافت اطلاعات حساب…" lines={2}/>}
       </Card>
     </section>
     <section role="tabpanel" id="account-panel-security" aria-labelledby="account-tab-security" hidden={tab !== "security"}><SecurityPanel role={role} /></section>

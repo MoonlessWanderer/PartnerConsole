@@ -10,9 +10,9 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { JalaliDateField } from "@/components/JalaliDateField";
 import { Facts, PageHead } from "@/components/Design";
 import { Icon, IconTile, type IconName } from "@/components/Icons";
-import { FinancialValue, usePreferences } from "@/components/Preferences";
+import { FluidTabs, usePreferences } from "@/components/Preferences";
 import { QuoteBox } from "@/components/QuoteBox";
-import { Badge, Banner, Button, Field, inputClass } from "@/components/ui";
+import { Badge, Banner, Button, Field, Skeleton, inputClass } from "@/components/ui";
 import { api, ApiError, sessionToken } from "@/lib/api";
 import { STATUS_LABEL, faDigits, formatDate, formatDays, formatGb, formatToman } from "@/lib/format";
 import { addJalaliDays, todayJalali } from "@/lib/jalali";
@@ -54,7 +54,7 @@ export default function SubscriptionDetailPage() {
   const router = useRouter();
   const [reviewSession] = useState(sessionToken);
   const [quoteVersion, setQuoteVersion] = useState(0);
-  const {privacy,setPrivacy} = usePreferences();
+  const {privacy,setPrivacy,notify} = usePreferences();
   const [policy,setPolicy] = useState<Product|null>(null);
   const [followUp,setFollowUp] = useState("");
   const [copied,setCopied] = useState("");
@@ -168,7 +168,7 @@ export default function SubscriptionDetailPage() {
       await navigator.clipboard.writeText(url);
       setCopied(url);
       window.setTimeout(()=>setCopied(old=>old===url?"":old),1800);
-      setInfo("کپی شد.");
+      setInfo("کپی شد.");notify("کپی شد.");
     } catch {
       setError("کپی لینک ممکن نشد.");
     }
@@ -197,7 +197,7 @@ export default function SubscriptionDetailPage() {
     return (
       <div className={styles.page}>
         {backLink}
-        <p>{error || "در حال بارگذاری…"}</p>
+        {error?<Banner>{error}</Banner>:<Skeleton/>}
       </div>
     );
   }
@@ -309,11 +309,7 @@ export default function SubscriptionDetailPage() {
     {info&&<Banner tone="ok">{info}</Banner>}
     {policy?.sales_suspended&&<Banner tone="warn">فروش برای حساب شما تعلیق شده است. خدمات غیرخریدی مجاز همچنان در دسترس هستند.</Banner>}
     {identity}
-    <nav className="pc-tabs" aria-label="بخش‌های اشتراک">
-      <button type="button" aria-pressed={tab==="overview"} onClick={()=>setTab("overview")}>نمای کلی</button>
-      <button type="button" aria-pressed={tab==="usage"} onClick={()=>setTab("usage")}>مصرف و لینک</button>
-      <button type="button" aria-pressed={tab==="manage"} onClick={()=>setTab("manage")}>مدیریت</button>
-    </nav>
+    <FluidTabs items={[{id:"overview",label:"نمای کلی"},{id:"usage",label:"مصرف و لینک"},{id:"manage",label:"مدیریت"}]} value={tab} onChange={value=>setTab(value as typeof tab)}/>
 
     {tab==="overview" ? <>
       <div className="pc-detail-metrics">
@@ -332,7 +328,7 @@ export default function SubscriptionDetailPage() {
         {row.live_error&&<Banner>{row.live_error}</Banner>}
         <div className="pc-usage-meter">
           <div className="pc-usage-caption"><span>{usageLabel}</span>{percent&&<bdi aria-hidden="true">{percent}</bdi>}</div>
-          {usedShare!==null&&percent!==null&&<progress className="pc-progress" data-level={usedShare>=1?"danger":usedShare>=0.8?"warn":"normal"} max={1} value={Math.min(usedShare,1)} aria-label="سهم حجم مصرف‌شده" aria-valuetext={percent}/>}
+          {usedShare!==null&&percent!==null&&<progress className={`pc-progress ${styles.progress}`} data-level={usedShare>=1?"danger":usedShare>=0.8?"warn":"normal"} max={1} value={Math.min(usedShare,1)} aria-label="سهم حجم مصرف‌شده" aria-valuetext={percent}/>}
         </div>
         <Facts rows={[["دانلود",formatGb(row.live_error?null:nonnegativeGb(row.download_gb))],["آپلود",formatGb(row.live_error?null:nonnegativeGb(row.upload_gb))],
           ["حجم باقی‌مانده",formatGb(remaining)],["سقف مصرف",formatGb(cap)]]}/>

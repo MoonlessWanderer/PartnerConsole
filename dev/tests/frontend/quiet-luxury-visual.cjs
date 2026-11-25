@@ -59,7 +59,7 @@ async function seed() {
     panel_id: panel.id, plan_id: 7, name: "حرفه‌ای", email_domain: "visual-" + runId + ".example.test", price_per_gb: 1000, price_per_day: 100,
   });
   const partner = await admin("partners", { username: partnerUsername, password: partnerPassword });
-  await adjust(partner.id, { asset: "toman", amount: 1258000 });
+  await admin("partners/" + partner.id + "/adjust", { asset: "toman", amount: 1258000 });
   const partnerToken = (await request("partner/auth/login", { username: partnerUsername, password: partnerPassword })).access_token;
   let subscription;
   for (const [index, cap] of [[1, 50], [2, 20], [3, 40]]) {
@@ -72,8 +72,8 @@ async function seed() {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ u: 3 * 1073741824, d: 15 * 1073741824 }),
   });
   assert.equal(usage.status, 200);
-  await adjust(partner.id, { asset: "gb", amount: 3, product_id: product.id });
-  await adjust(partner.id, { asset: "days", amount: 5, product_id: product.id });
+  await admin("partners/" + partner.id + "/adjust", { asset: "gb", amount: 3, product_id: product.id });
+  await admin("partners/" + partner.id + "/adjust", { asset: "days", amount: 5, product_id: product.id });
   return { panel, product, partner, subscription };
 }
 

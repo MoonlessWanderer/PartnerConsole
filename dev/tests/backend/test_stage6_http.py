@@ -48,6 +48,11 @@ def confirmed_adjust(api, route, *, headers, json):
     return api.post(route, headers=headers, json={**json, "consent_token": quote["consent_token"]})
 
 
+def versioned_product_update(api, route, *, headers, json):
+    current = payload(api.get(route, headers=headers))
+    return api.patch(route, headers=headers, json={**json, "version": current["version"]})
+
+
 def login(api, role, username):
     result = payload(api.post(f"/api/{role}/auth/login", json={"username": username, "password": PASSWORD}))
     return {"Authorization": "Bearer " + result["access_token"]}
@@ -320,7 +325,7 @@ def test_http_create_requotes_when_approved_price_becomes_unaffordable(tmp_path,
         ledgers = payload(api.get("/api/partner/ledger", headers=partner))
         with httpx.Client(base_url=lab_url, trust_env=False, timeout=10) as panel:
             upstream = payload(panel.get("/_lab/users"))
-            payload(api.put(f"/api/admin/products/{product}", headers=admin, json={
+            payload(versioned_product_update(api, f"/api/admin/products/{product}", headers=admin, json={
                 "name": "synthetic product", "email_domain": "old.example.test",
                 "active": True, "price_per_gb": 11_000, "price_per_day": 100,
             }))
@@ -396,10 +401,10 @@ def test_http_consent_rejects_context_changes_and_replays_once(tmp_path, lab_url
                              json={**new, "product_id": product + 1, "consent_token": approved["consent_token"]}), 409)
             tariffs = {"name": "synthetic product", "email_domain": "old.example.test",
                        "price_per_gb": 2000, "price_per_day": 100, "active": True}
-            payload(api.put(f"/api/admin/products/{product}", headers=admin, json=tariffs))
+            payload(versioned_product_update(api, f"/api/admin/products/{product}", headers=admin, json=tariffs))
             payload(api.post("/api/partner/subscriptions", headers=first,
                              json={**new, "consent_token": approved["consent_token"]}), 409)
-            payload(api.put(f"/api/admin/products/{product}", headers=admin,
+            payload(versioned_product_update(api, f"/api/admin/products/{product}", headers=admin,
                             json={**tariffs, "price_per_gb": 1000}))
             owner = payload(api.get("/api/partner/me", headers=first))
             payload(confirmed_adjust(api, f"/api/admin/partners/{owner['id']}/adjust", headers=admin,
@@ -414,7 +419,7 @@ def test_http_consent_rejects_context_changes_and_replays_once(tmp_path, lab_url
             }))["product"]["id"]
             request = {**new, "product_id": other}
             approved = payload(api.post(quote_path, headers=first, json={**request, "action": "create"}))
-            payload(api.put(f"/api/admin/products/{other}", headers=admin,
+            payload(versioned_product_update(api, f"/api/admin/products/{other}", headers=admin,
                             json={**tariffs, "price_per_gb": 3000}))
             payload(api.post("/api/partner/subscriptions", headers=first,
                              json={**request, "consent_token": approved["consent_token"]}), 409)
@@ -1558,7 +1563,7 @@ def test_http_financial_lifecycle_and_old_panel_identity(tmp_path, lab_url):
                 other = login(api, "partner", "other_stage6")
                 payload(api.post(route + "/note", headers=other, json={"note": "foreign"}), 404)
 
-                payload(api.put(f"/api/admin/products/{product}", headers=admin, json={
+                payload(versioned_product_update(api, f"/api/admin/products/{product}", headers=admin, json={
                     "name": "renamed", "email_domain": "new.example.test", "price_per_gb": 1000,
                     "price_per_day": 100, "active": True,
                 }))

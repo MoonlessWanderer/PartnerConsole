@@ -59,7 +59,7 @@ from test_mysql_integration import isolated_mysql_url
 from test_stage35 import setup  # noqa: F401  (fixture)
 from test_stage6_http import ADMIN, PASSWORD, deletion_panel, login  # noqa: F401  (deletion_panel is a fixture)
 
-HEAD = "0008_notifications"
+HEAD = "0009_account_notices"
 _serial = itertools.count(1)
 
 

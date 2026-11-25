@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from app.core.errors import AppError, public_error
 
 from app.core.timeutil import (
@@ -74,8 +75,8 @@ def present_live(sub: Subscription, gateway, now: datetime | None = None) -> dic
         return data
     data["used_gb"] = dec_str(bytes_to_gb(used_bytes))
     data["used_at_jalali"] = format_datetime_jalali(now_tehran(now))
-    data["upload_gb"] = dec_str(bytes_to_gb(int(info.get("u") or 0)))
-    data["download_gb"] = dec_str(bytes_to_gb(int(info.get("d") or 0)))
+    data["upload_gb"] = dec_str(bytes_to_gb(int(Decimal(str(info["u"])))))
+    data["download_gb"] = dec_str(bytes_to_gb(int(Decimal(str(info["d"])))))
     data["subscribe_url"] = fetched.get("subscribe_url") or ""
     data["subscribe_url_fallback"] = bool(fetched.get("subscribe_url_fallback"))
     data["live_error"] = None

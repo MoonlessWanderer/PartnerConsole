@@ -36,14 +36,14 @@ function ProductCard({product:p}:{product:ManagedProduct}){
       ["اعتبار حجم",<FinancialValue>{formatGb(p.credit_gb)}</FinancialValue>],
       ["اعتبار روز",<FinancialValue>{p.credit_days==null?"—":formatDays(p.credit_days)}</FinancialValue>],
     ]}/>
-    <section className="rounded-xl border border-[var(--pc-line)] p-3 space-y-1">
+    <section className="rounded-xl border border-[var(--pc-border)] p-3 space-y-1">
       <strong className="text-sm">محدودیت سفارش</strong>
       <p className="pc-quiet">حجم: {range(p.min_order_gb,p.max_order_gb,"گیگ")}</p>
       <p className="pc-quiet">مدت: {range(p.min_order_days,p.max_order_days,"روز")}</p>
       <p className="pc-quiet">این حدود در تمدید بر باقیماندهٔ نهایی اعمال می‌شوند.</p>
     </section>
     {canCreate?<ActionLink href={purchasePath} icon="plus">ساخت اشتراک</ActionLink>:<><Badge tone="warn">غیرقابل سفارش</Badge><p className="pc-quiet">{reason}</p></>}
-    {canCreate&&presets.length>0&&<section className="space-y-3 pt-2 border-t border-[var(--pc-line)]">
+    {canCreate&&presets.length>0&&<section className="space-y-3 pt-2 border-t border-[var(--pc-border)]">
       <h3 className="font-bold text-sm">سفارش‌های پیشنهادی</h3>
       <ul className="space-y-2">{(allPresets?presets:presets.slice(0,3)).map(preset=>{
         const issue=presetIssue(p,preset);
@@ -79,7 +79,7 @@ export default function PartnerProducts(){
     </section>
     {error?<Banner>{error}</Banner>:items===null?<ManagementLoading label="در حال دریافت محصولات…"/>:<>
       {items.length>0&&!items.some(p=>p.can_create)&&<Banner tone="warn">در حال حاضر محصولی برای خرید جدید در دسترس نیست. اعتبار و سوابق قبلی همچنان نمایش داده می‌شوند.</Banner>}
-      {ordered.length===0?<section className="pc-card"><h2 className="pc-section-title">{items.length?"محصولی با این فیلتر پیدا نشد":"محصولی برای نمایش وجود ندارد"}</h2><p className="pc-quiet">{items.length?"عبارت جست‌وجو یا فیلتر را تغییر دهید.":"در صورت دسترسی یا داشتن اعتبار قبلی، محصول در این بخش نمایش داده خواهد شد."}</p></section>:<div className="pc-grid-two">{ordered.map(p=><ProductCard key={p.id} product={p}/>)}</div>}
+      {ordered.length===0?<section className="pc-card"><h2 className="pc-section-title">{items.length?"محصولی با این فیلتر پیدا نشد":"محصولی برای نمایش وجود ندارد"}</h2><p className="pc-quiet">{items.length?"عبارت جست‌وجو یا فیلتر را تغییر دهید.":"در صورت دسترسی یا داشتن اعتبار قبلی، محصول در این بخش نمایش داده خواهد شد."}</p></section>:<div className="grid grid-cols-1 md:grid-cols-2 gap-4">{ordered.map(p=><ProductCard key={p.id} product={p}/>)}</div>}
       <p className="pc-quiet" role="status">{formatInt(ordered.length)} محصول برای نمایش</p>
     </>}
   </div>;

@@ -514,3 +514,43 @@ a.pc-list-row:hover { background:var(--pc-icon-tint); }
 @keyframes pc-wallet-sheen { to { transform:translateX(-100%); } }
 @keyframes pc-login-success { 0% { opacity:1; } 65% { box-shadow:0 0 0 4px var(--pc-nav-active); } 100% { opacity:.85; } }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:0.01ms!important; animation-iteration-count:1!important; transition:none!important; scroll-behavior:auto!important; } }
+/* Brand presentation is unchanged geometrically; align the existing mark with the reference sidebar. */
+.pc-side .pc-side-brand { min-height:55px; margin-block-start:18px;border-bottom:0;justify-content:flex-start; }
+.pc-side .pc-brandmark { font-size:18px; flex-direction:row-reverse; }
+.pc-side .pc-side-role { margin:0 20px 13px; font-size:11px; }
+.pc-side .pc-collapse { margin-block-end:8px; }
+.pc-side .pc-nav-link { min-height:44px; }
+@media(min-width:1024px) { .pc-shell[data-collapsed=true] .pc-side .pc-side-brand { margin-block-start:18px; } }
+
+/* Login identity panel: the same brand mark and actual role, not a sample sign-in. */
+.pc-login { min-height:100dvh; height:auto; overflow:visible; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto;align-items:stretch;justify-items:stretch;gap:0;padding:0;background:var(--pc-bg); }
+.pc-login::before,.pc-login::after { display:none; }
+.pc-login-identity { display:flex;flex-direction:column;justify-content:space-between;align-items:stretch;position:relative;isolation:isolate;overflow:hidden;min-height:100%;padding:clamp(28px,5vw,72px);background:#07584f;color:#fffefc; }
+.pc-login-identity::before { content:"";position:absolute;z-index:-1;inset-inline-end:-22%;inset-block-start:28%;width:62%;height:64%;border-radius:30%;border:1px solid #ffffff20;transform:rotate(-30deg); }
+.pc-login-identity .pc-login-logo { margin:0;align-self:flex-start; }
+.pc-login-identity .pc-brandmark { color:#fffefc;flex-direction:row-reverse;font-size:22px; }
+.pc-login-identity .pc-brandmark svg rect:first-child { fill:#8bc8ad; }
+.pc-login-identity .pc-brandmark svg rect:last-child { fill:#fffefc; }
+.pc-login-identity-copy { display:grid;gap:14px; }
+.pc-login-identity-copy p { font-size:clamp(24px,3vw,40px);line-height:1.7;max-width:14rem;font-weight:500; }
+.pc-login-identity-copy span,.pc-login-identity-role { color:#d7e8dd;font-size:13px; }
+.pc-login-identity-success .pc-brandmark { animation:pc-page-enter .32s ease both; }
+.pc-login-workspace { display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;min-width:0;padding:clamp(20px,5vw,64px); }
+.pc-login-form { display:grid;gap:20px;align-content:center;min-height:0;width:min(100%,560px);padding:0;border:0;background:transparent; }
+.pc-login-heading { display:grid;justify-items:start;text-align:start;gap:8px;margin-block-end:6px; }
+.pc-login-heading h1 { font-weight:500;font-size:27px; }
+.pc-login-footer { align-self:center; }
+.pc-login-success { animation:pc-login-success .32s ease both; }
+@media(max-width:767px) {
+  .pc-login { grid-template-columns:1fr;grid-template-rows:minmax(160px,auto) minmax(0,1fr); }
+  .pc-login-identity { gap:20px;padding:24px;min-height:180px; }
+  .pc-login-identity .pc-brandmark { font-size:19px; }
+  .pc-login-identity-copy { gap:2px; }
+  .pc-login-identity-copy p { font-size:22px;max-width:12rem;line-height:1.6; }
+  .pc-login-identity-copy span,.pc-login-identity-role { display:none; }
+  .pc-login-workspace { justify-content:center;padding:24px 20px calc(24px + env(safe-area-inset-bottom)); }
+  .pc-login-form { gap:18px; }
+}
+@media(prefers-reduced-motion:reduce){ .pc-login-success,.pc-login-identity-success .pc-brandmark{animation:none!important;} }
+.pc-wallet .pc-button-outline { background:#ffffff10;border-color:#ffffff30;color:#fffefc; }
+.pc-wallet .pc-button-outline:not(:disabled):hover { background:#ffffff24;color:#fffefc; }

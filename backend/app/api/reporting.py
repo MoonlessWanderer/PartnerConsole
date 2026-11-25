@@ -62,8 +62,8 @@ def role_router(role: str):
         return reporting.timeline(db, owner(user, partner_id), subscription_id, limit)
 
     @sub.get("/notifications")
-    def notifications(db: Session = Depends(get_db), user=Depends(authenticate), limit: int = Query(50, ge=1, le=100)):
-        return reporting.notifications(db, role, user.id, limit)
+    def notifications(db: Session = Depends(get_db), user=Depends(authenticate), limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+        return reporting.notifications(db, role, user.id, limit, offset)
 
     @sub.post("/notifications/{event_key}/read")
     def mark_notification(event_key: str, db: Session = Depends(get_db), user=Depends(authenticate)):

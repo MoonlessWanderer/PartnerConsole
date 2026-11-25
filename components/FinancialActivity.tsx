@@ -5,7 +5,7 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { ASSET_LABEL, REASON_LABEL, formatAmount, formatDate, formatDays, formatGb, formatInt, formatToman } from "@/lib/format";
 import { Facts } from "@/components/Design";
-import { Banner } from "@/components/ui";
+import { Skeleton, Banner } from "@/components/ui";
 import { Modal } from "@/components/Modal";
 import { FinancialValue } from "@/components/Preferences";
 import { Icon } from "@/components/Icons";
@@ -20,7 +20,7 @@ export type Receipt = ReceiptRef & {
   refund?: { gb: string|null; days: string|null; state: string|null }; old_cap?: string|null; new_cap?: string|null; old_end?: string|null; new_end?: string|null;
   price_per_gb?: string|null; price_per_day?: string|null; ledger_entry?: LedgerRow; historical_details_unavailable?: boolean;
 };
-export const eventName = (kind: string) => REASON_LABEL[kind] ?? ({ delete: "حذف اشتراک", ban: "مسدودسازی", unban: "رفع مسدودی", reset_link: "بازنشانی لینک", admin_adjust: "تعدیل اعتبار" } as Record<string,string>)[kind] ?? kind;
+export const eventName = (kind: string) => REASON_LABEL[kind] ?? ({ delete: "حذف اشتراک", ban: "مسدودسازی", unban: "رفع مسدودی", reset_link: "بازنشانی لینک", admin_adjust: "تعدیل اعتبار", password_changed: "تغییر رمز حساب", password_reset: "بازنشانی رمز توسط مدیر" } as Record<string,string>)[kind] ?? kind;
 export const eventStatus = (status: string) => ({ completed: "قطعی", attention: "نیاز به رسیدگی", pending: "در حال تعیین تکلیف", failed: "ناموفق", closed: "بسته شده", recorded: "رکورد دفترکل" } as Record<string,string>)[status] ?? status;
 const actorName = (actor?: string|null) => actor === "admin" ? "مدیر" : actor === "partner" ? "همکار" : actor === "system" ? "سیستم" : "در دسترس نیست";
 export function Money({ value, format }: { value: string|number|null|undefined; format: (value: string|number)=>string }) {
@@ -45,7 +45,7 @@ export function ReceiptDialog({scope, reference, onClose}: {scope:Scope; referen
     if (receipt.source === "operation") {
       rows.push(["محصول (لحظهٔ عملیات)", receipt.product_name ?? "در دسترس نیست"],["اشتراک",<RefLabel key="ref" receipt={receipt} scope={scope}/>], ["عامل", actorName(receipt.actor_type)]);
       if(receipt.charge && ["create","increase","reset_traffic"].includes(receipt.kind)) {
-        rows.push(["تومان برداشت برنامه‌ریزی‌شده",<Money key="toman" value={receipt.charge.toman} format={formatToman}/>], ["اعتبار حجم",<Money key="gb" value={receipt.charge.credit_gb} format={formatGb}/>], ["اعتبار روز",<Money key="days" value={receipt.charge.credit_days} format={formatDays}/>]);
+        rows.push([receipt.status==="completed"?"برداشت قطعی تومان":"تومان ثبت‌شده در قصد عملیات",<Money key="toman" value={receipt.charge.toman} format={formatToman}/>], ["اعتبار حجم",<Money key="gb" value={receipt.charge.credit_gb} format={formatGb}/>], ["اعتبار روز",<Money key="days" value={receipt.charge.credit_days} format={formatDays}/>]);
       }
       if(receipt.refund?.state) rows.push([receipt.refund.state === "credited" ? "حجم برگشتی قطعی" : "حجم برگشتی (هنوز قطعی نیست)",<Money key="gb_back" value={receipt.refund.gb} format={formatGb}/>], [receipt.refund.state === "credited" ? "روز برگشتی قطعی" : "روز برگشتی (هنوز قطعی نیست)",<Money key="days_back" value={receipt.refund.days} format={formatDays}/>]);
       if(receipt.old_cap!=null || receipt.new_cap != null) rows.push(["سقف پیشین",<Money key="before" value={receipt.old_cap} format={formatGb}/>],["سقف بعدی",<Money key="after" value={receipt.new_cap} format={formatGb}/>]);
@@ -58,7 +58,7 @@ export function ReceiptDialog({scope, reference, onClose}: {scope:Scope; referen
     }
   }
   return <Modal title="رسید داخلی" onClose={onClose} error={error}>
-    {!receipt && !error && <p role="status" className="pc-quiet">در حال دریافت اطلاعات رسید…</p>}
+    {!receipt && !error && <Skeleton label="در حال دریافت اطلاعات رسید…"/>}
     {receipt && <><div className="mb-3"><span className={`pc-badge ${receipt.status === "completed" ? "pc-tone-ok" : "pc-tone-warn"}`}>{eventStatus(receipt.status)}</span></div>
       {receipt.status !== "completed" && receipt.source==="operation" && <div className="mb-3"><Banner>این عملیات نتیجهٔ قطعی موفق ندارد. مقادیر ثبت‌شده به معنی تسویهٔ قطعی نیستند.</Banner></div>}
       {receipt.historical_details_unavailable && <p className="pc-quiet mb-3">ارتباط معتبر این ردیف با یک عملیات تاریخی ثبت نشده؛ فقط دادهٔ واقعی دفترکل نمایش داده می‌شود.</p>}
@@ -80,7 +80,7 @@ export function ActivityTimeline({ scope, subscriptionId, partnerId, limit=12 }:
     return()=>{active=false;};
   },[scope,subscriptionId,partnerId,limit]);
   return <section className="pc-card my-4"><h2 className="pc-section-title">روند رویدادهای مالی و اشتراک</h2>
-    {error?<Banner>{error}</Banner>:items===null?<p className="pc-quiet" role="status">در حال بارگیری رویدادها…</p>:items.length===0?<p className="pc-quiet">هنوز رویدادی برای نمایش ثبت نشده است.</p>:<ol className="space-y-2">
+    {error?<Banner>{error}</Banner>:items===null?<Skeleton label="در حال بارگیری رویدادها…" lines={2}/>:items.length===0?<p className="pc-quiet">هنوز رویدادی برای نمایش ثبت نشده است.</p>:<ol className="space-y-2">
       {items.map(item=><li key={`${item.source}:${item.id}`} className="pc-list-row" style={{display:"flex"}}><Icon name="clock"/><div className="flex-1 min-w-0"><strong>{eventName(item.kind)}</strong><p className="pc-quiet">{eventStatus(item.status)} · {formatDate(item.created_jalali)} {item.username&&<> · <bdi>{item.username}</bdi></>}</p></div><button type="button" className="pc-button pc-button-outline" onClick={()=>setOpened(item)}>رسید</button></li>)}
     </ol>}
     {opened&&<ReceiptDialog scope={scope} reference={opened} onClose={()=>setOpened(null)}/>}

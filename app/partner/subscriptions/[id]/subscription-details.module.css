@@ -1,7 +1,7 @@
 .page { display:grid; gap:10px; }
 .backLink { display:inline-flex; justify-self:start; align-items:center; min-height:34px; gap:4px; color:var(--pc-brand); font-size:13px; }
 .backLink:hover { text-decoration:underline; }
-:global(.pc-progress[data-level="warn"])::-webkit-progress-value { background: #ac6d25; }
-:global(.pc-progress[data-level="danger"])::-webkit-progress-value { background: #ac3b3b; }
-:global(.pc-progress[data-level="warn"])::-moz-progress-bar { background: #ac6d25; }
-:global(.pc-progress[data-level="danger"])::-moz-progress-bar { background: #ac3b3b; }
+.progress[data-level="warn"]::-webkit-progress-value { background: #ac6d25; }
+.progress[data-level="danger"]::-webkit-progress-value { background: #ac3b3b; }
+.progress[data-level="warn"]::-moz-progress-bar { background: #ac6d25; }
+.progress[data-level="danger"]::-moz-progress-bar { background: #ac3b3b; }

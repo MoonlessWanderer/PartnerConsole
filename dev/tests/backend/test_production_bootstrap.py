@@ -66,8 +66,8 @@ def test_failed_migration_leaves_old_sqlite_revision_and_never_seeds(release_db,
     _, sessions = release_db
     config = bootstrap._alembic_config()
     bootstrap.command.upgrade(config, "0004_subscription_identity")
-    with sessions.begin() as db:
-        db.add(Partner(username="synthetic_before_failure", password_hash="dummy", balance_toman=700))
+    from test_next_upgrade import legacy_seed
+    legacy_seed(bootstrap.engine, username="synthetic_before_failure", balance=700)
 
     original_upgrade = bootstrap.command.upgrade
     def broken(config, revision):

@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { ASSET_LABEL,formatAmount,formatDate,formatDays,formatGb,formatInt,formatToman } from "@/lib/format";
 import { PageHead, ResponsiveTable } from "@/components/Design";
 import { usePreferences } from "@/components/Preferences";
-import { Banner } from "@/components/ui";
+import { Skeleton, Banner } from "@/components/ui";
 import { Money, ReceiptDialog, eventName, eventStatus, type Receipt, type Scope } from "@/components/FinancialActivity";
 import { DateRangeControl,recentPeriod,SelectOption,type DateRange,type NamedOption } from "@/components/ReportFilters";
 
@@ -45,7 +45,7 @@ export default function ReportsPage({scope}: {scope:Scope}){
       <div className="grid gap-3 sm:grid-cols-2"><SelectOption label="محصول" selected={product} onChange={chooseProduct} options={data?.filter_products??[]}/>{scope==="admin"&&<SelectOption label="همکار" selected={partner} onChange={choosePartner} options={data?.filter_partners??[]}/>}</div>
       <button type="button" className="pc-button pc-button-outline" onClick={()=>{setRange(recentPeriod());chooseProduct("");choosePartner("");}}>پاک کردن فیلترها</button>
     </section>
-    {error&&<Banner>{error}</Banner>}{busy&&<section className="pc-card" role="status">در حال بارگیری گزارش…</section>}
+    {error&&<Banner>{error}</Banner>}{busy&&<Skeleton label="در حال بارگیری گزارش…"/>}
     {!busy&&data&&<><p className="pc-quiet">از {formatDate(data.period.start)} تا {formatDate(data.period.end)} · {formatInt(data.excluded_operations)} عملیات غیرقطعی/ناموفق در فروش محاسبه نشده‌اند.</p><ReportMetrics metrics={data.metrics}/>
       {!!data.metrics.missing_details&&<Banner>{formatInt(data.metrics.missing_details)} عملیات قطعی دارای جزئیات ناقص تاریخی‌اند. جمع‌ها فقط جزئیات موجود را شامل می‌شوند.</Banner>}
       <div className="grid gap-4 lg:grid-cols-2"><BreakdownTable title="تفکیک بر اساس محصول (نام جاری)" rows={data.products} onSelect={id=>chooseProduct(String(id))}/>{scope==="admin"&&<BreakdownTable title="تفکیک بر اساس همکار (نام جاری)" rows={data.partners} onSelect={id=>choosePartner(String(id))}/>}</div>

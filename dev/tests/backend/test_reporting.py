@@ -124,3 +124,41 @@ def test_summary_wallet_fingerprint_stable_and_current(security_api):
     assert changed["account_key"]==first["account_key"] and changed["wallet_fingerprint"]!=first["wallet_fingerprint"]
     other=client.get("/api/partner/home-summary",headers=bearer("partner",ids["other"])).json()
     assert other["account_key"]!=first["account_key"]
+
+
+def test_security_reset_generates_only_account_owner_notice(security_api):
+    client,sessions,ids=security_api
+    response=client.post(f"/api/admin/partners/{ids['partner']}/security/password", headers=bearer("admin",ids["admin"]), json={"new_password":"new-test-password-only-942"})
+    assert response.status_code==200, response.text
+    # Trusted fixture session persists a fresh test session after the reset.
+    partner_headers=bearer("partner",ids["partner"])
+    notices=client.get("/api/partner/notifications",headers=partner_headers).json()
+    account_notice=next(item for item in notices["items"] if item["source"]=="account")
+    assert account_notice["kind"]=="password_reset" and "password-only" not in str(account_notice)
+    assert client.post(f"/api/partner/notifications/{account_notice['id']}/read",headers=partner_headers).status_code==200
+    other=client.get("/api/partner/notifications",headers=bearer("partner",ids["other"])).json()
+    assert not any(item["source"]=="account" for item in other["items"])
+    admin=client.get("/api/admin/notifications",headers=bearer("admin",ids["admin"])).json()
+    assert not any(item["source"]=="account" for item in admin["items"])
+
+
+def test_admin_wallet_display_identity_bound_to_viewer_and_target(security_api):
+    from app.models import AdminUser
+    client,sessions,ids=security_api
+    headers=bearer("admin",ids["admin"])
+    target=f"/api/admin/partners/{ids['partner']}"
+    a=client.get(target,headers=headers).json()
+    again=client.get(target,headers=headers).json()
+    assert a['account_key']==again['account_key'] and a['wallet_fingerprint']==again['wallet_fingerprint']
+    other=client.get(f"/api/admin/partners/{ids['other']}",headers=headers).json()
+    assert other['account_key']!=a['account_key'] and other['wallet_fingerprint']!=a['wallet_fingerprint']
+    with sessions() as db:
+        admin=db.get(AdminUser,ids['admin']);second=AdminUser(username='second_viewer',password_hash=admin.password_hash)
+        db.add(second);db.flush();second_id=second.id
+        partner=db.get(Partner,ids['partner']);partner.balance_toman+=5;db.commit()
+    changed=client.get(target,headers=headers).json()
+    assert changed['account_key']==a['account_key'] and changed['wallet_fingerprint']!=a['wallet_fingerprint']
+    second=client.get(target,headers=bearer('admin',second_id)).json()
+    own=client.get('/api/partner/home-summary',headers=bearer('partner',ids['partner'])).json()
+    assert len({changed['account_key'],second['account_key'],own['account_key']})==3
+    assert len({changed['wallet_fingerprint'],second['wallet_fingerprint'],own['wallet_fingerprint']})==3

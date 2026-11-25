@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -22,7 +23,7 @@ from app.core.timeutil import (
     ts_to_tehran_date,
     utcnow,
 )
-from app.models import Partner, PartnerProductCredit, Product, Subscription, WalletLedger
+from app.models import PanelOperation, Partner, PartnerProductCredit, Product, Subscription, WalletLedger
 from app.services.billing import (
     D,
     bytes_to_gb,
@@ -598,7 +599,23 @@ def delete_subscription(
     )
 
 
-def reset_link(db: Session, *, sub_id: int, partner_id: int | None, gateway):
+def _record_subscription_event(db: Session, sub: Subscription, kind: str, actor: Actor, **result):
+    """Append a completed nonfinancial timeline event, never a replayable intent.
+
+    Record only actual acknowledged actions and nonsecret identifiers. No link,
+    token, credential, fabricated cost, or pending financial state is stored.
+    """
+    domain, plan_id = panel_identity(sub, sub.product)
+    now = utcnow()
+    payload = {"actor_type": actor.type, "actor_id": actor.id, "product_name": sub.product.name,
+               "subscription_id": sub.id, "v2_user_id": sub.v2_user_id, "email_domain": domain,
+               "plan_id": plan_id, "panel_applied": True, "panel_sent": True, **result}
+    db.add(PanelOperation(partner_id=sub.partner_id, product_id=sub.product_id, subscription_id=sub.id,
+                          username=sub.username, kind=kind, status="completed", payload=json.dumps(payload, ensure_ascii=False),
+                          created_at=now, updated_at=now))
+
+
+def reset_link(db: Session, *, sub_id: int, partner_id: int | None, gateway, actor: Actor | None = None):
     sub = lock_subscription(db, sub_id, partner_id) if partner_id is not None else get_subscription(db, sub_id)
     _ensure_panel(sub.product)
     policy = resolve_policy(db, sub.product, sub.partner, lock=partner_id is not None)
@@ -609,11 +626,15 @@ def reset_link(db: Session, *, sub_id: int, partner_id: int | None, gateway):
             raise AppError(FOREIGN_TARGET, 409)
         gateway.reset_secret(sub.v2_user_id)
         fetched = gateway.fetch_by_id(sub.v2_user_id)
+        if not owns_panel_user(fetched, email):
+            raise AppError(FOREIGN_TARGET, 409)
     except Exception as exc:
         if isinstance(exc, AppError):
             raise
         raise AppError(f"ریست لینک ناموفق بود: {exc}", 502) from exc
     sub.updated_at = utcnow()
+    if actor is not None or partner_id is not None:
+        _record_subscription_event(db, sub, "reset_link", actor or Actor("partner", partner_id))
     return {
         "subscribe_url": fetched.get("subscribe_url") or "",
         "subscribe_url_fallback": bool(fetched.get("subscribe_url_fallback")),
@@ -665,10 +686,13 @@ def set_subscription_ban(
         if isinstance(exc, AppError):
             raise
         raise AppError(f"تغییر وضعیت مسدودی روی پنل ناموفق بود: {exc}", 502) from exc
+    before_banned = bool(sub.banned)
     sub.banned = banned
     if not banned:
         sub.blocked_by_partner_ban = False
     sub.updated_at = utcnow()
+    _record_subscription_event(db, sub, "ban" if banned else "unban", actor,
+                               before_banned=before_banned, after_banned=bool(banned))
     return sub
 
 
@@ -705,7 +729,11 @@ def update_note(db: Session, *, sub_id: int, partner_id: int | None, note: str |
 
 def adjustment_inputs(partner_id, asset, amount, product_id):
     """Stable intent for the administrator's preview and confirmation."""
-    return [partner_id, asset, format(D(amount).normalize(), "f"), product_id]
+    try:
+        normalized = str(D(amount).normalize())
+    except (ArithmeticError, ValueError) as exc:
+        raise AppError("مقدار تعدیل نامعتبر است") from exc
+    return [partner_id, asset, normalized, product_id]
 
 
 def _adjust_values(db, partner, asset, amount, product_id, *, lock=False):
@@ -744,6 +772,9 @@ def _adjust_values(db, partner, asset, amount, product_id, *, lock=False):
     if updated < 0:
         message = {"gb": "اعتبار گیگ منفی نمی‌شود", "days": "اعتبار روز منفی نمی‌شود", "toman": "موجودی تومان منفی نمی‌شود"}
         raise AppError(message[asset])
+    storage_max = {"gb": Decimal("999999999999.999999"), "days": Decimal(2**31-1), "toman": Decimal(2**63-1)}
+    if updated > storage_max[asset]:
+        raise AppError("موجودی پس از تعدیل از سقف فنی بزرگ‌تر است")
     fields = {"asset": asset, "product_id": product_id, "partner_id": partner.id,
               "before": dec_str(before), "amount": dec_str(delta), "after": dec_str(updated)}
     return fields, updated, delta, credit

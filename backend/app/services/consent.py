@@ -32,8 +32,11 @@ def _digest(value) -> str:
 
 
 def parameters(product_id, sub_id, cap, end, username=None, note=None):
-    return [product_id, sub_id, str(cap.normalize()) if cap is not None else None,
-            end or None, username, (note or "").strip() or None]
+    try:
+        normalized_cap = str(cap.normalize()) if cap is not None else None
+    except (ArithmeticError, ValueError) as exc:
+        raise AppError("حجم نامعتبر است") from exc
+    return [product_id, sub_id, normalized_cap, end or None, username, (note or "").strip() or None]
 
 
 def panel_version(panel) -> str:

@@ -82,7 +82,7 @@ purchase_count() {
 root_sql "UPDATE partnerconsole.subscriptions SET note = 'Training checklist: CREATE DATABASE is a SQL term.'
   WHERE username = 'fixture_after_update'"
 db_state > "$work/state-backup"
-grep -Fxq '0008_notifications' "$work/state-backup" || fail 'unexpected migration version before backup'
+grep -Fxq '0009_account_notices' "$work/state-backup" || fail 'unexpected migration version before backup'
 /usr/local/bin/partnerconsole backup > "$work/backup.log" 2>&1 || fail "official Backup: $(tail -n 5 "$work/backup.log")"
 mapfile -t dumps < <(find "$app/backups" -maxdepth 1 -name 'partnerconsole-*.sql' -printf '%f\n' | sort)
 [[ "${#dumps[@]}" == 1 ]] || fail 'Backup did not write exactly one dump'

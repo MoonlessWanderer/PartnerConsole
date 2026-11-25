@@ -34,7 +34,8 @@ function accountPreferenceKey() {
 export function PreferencesProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [theme, setThemeState] = useState<Theme>("system");
-  const [privacy, setPrivacyState] = useState(false);
+  // Prefer a masked first paint until the account preference has been read.
+  const [privacy, setPrivacyState] = useState(true);
   const [collapsed, setCollapsedState] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { ASSET_LABEL, REASON_LABEL, formatAmount,formatDate,formatInt } from "@/lib/format";
 import { PageHead, ResponsiveTable } from "@/components/Design";
-import { Banner } from "@/components/ui";
+import { Skeleton, Banner } from "@/components/ui";
 import { DateRangeControl,SelectOption,type NamedOption,type DateRange } from "@/components/ReportFilters";
 import { Money,ReceiptDialog,eventName,type LedgerRow,type Scope } from "@/components/FinancialActivity";
 
@@ -40,7 +40,7 @@ export default function LedgerPage({scope,partnerId,embedded=false}: {scope:Scop
       <label className="pc-field"><span className="pc-field-label">دارایی</span><select className="pc-input" value={asset} onChange={e=>filter(setAsset,e.target.value)}><option value="">همه</option>{Object.entries(ASSET_LABEL).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
       <label className="pc-field"><span className="pc-field-label">نوع تراکنش</span><select className="pc-input" value={reason} onChange={e=>filter(setReason,e.target.value)}><option value="">همه</option>{Object.entries(REASON_LABEL).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
     </div><DateRangeControl optional value={range} onChange={v=>{setRange(v);setOffset(0);}}/><button className="pc-button pc-button-outline" type="button" onClick={()=>{setPartner(partnerId?String(partnerId):"");setProduct("");setAsset("");setReason("");setRange({start:"",end:""});setOffset(0);}}>پاک‌کردن فیلترها</button></section>
-    {error?<Banner>{error}</Banner>:rows===null?<p role="status" className="pc-card">در حال بارگیری دفترکل…</p>:<><ResponsiveTable label="دفترکل" icon="receipt" columns={columns} rows={rows.map(row=>{
+    {error?<Banner>{error}</Banner>:rows===null?<Skeleton label="در حال بارگیری دفترکل…"/>:<><ResponsiveTable label="دفترکل" icon="receipt" columns={columns} rows={rows.map(row=>{
       const reasonLabel=eventName(row.reason), amount=<bdi className={Number(row.amount)<0?"pc-danger-text":"pc-positive-text"}><Money value={row.amount} format={v=>formatAmount(row.asset,v)}/></bdi>;
       const subscription=row.subscription_id&&row.subscription_username?<Link className="pc-positive-text" href={`/${scope}/subscriptions/${row.subscription_id}`}><bdi>{row.subscription_username}</bdi></Link>:"—";
       const btn=<button className="pc-button pc-button-outline" type="button" onClick={()=>setOpened(row.id)}>رسید</button>;

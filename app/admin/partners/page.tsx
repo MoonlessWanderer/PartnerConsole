@@ -92,8 +92,8 @@ function CreatePartner(){
       <Field label="نام کاربری"><input className={inputClass} dir="ltr" autoComplete="off" required pattern={partnerPattern} value={username} onChange={e=>setUsername(e.target.value)}/></Field>
       <p className="pc-quiet">۳ تا ۶۴ نویسه از حروف انگلیسی، عدد، زیرخط، نقطه و خط تیره</p>
       {error&&<Banner>{error}</Banner>}
-      <Field label="نام نمایشی (اختیاری)"><input className={inputClass} value={displayName} onChange={e=>setDisplayName(e.target.value)}/></Field>
-      <Field label="رمز اولیه (حداقل ۸ نویسه)"><input className={inputClass} type="password" dir="ltr" autoComplete="new-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} required/></Field>
+      <Field label="نام نمایشی (اختیاری)"><input className={inputClass} maxLength={120} value={displayName} onChange={e=>setDisplayName(e.target.value)}/></Field>
+      <Field label="رمز اولیه (حداقل ۸ نویسه)"><input className={inputClass} type="password" dir="ltr" autoComplete="new-password" minLength={8} maxLength={200} value={password} onChange={e=>setPassword(e.target.value)} required/></Field>
       <div className="flex flex-wrap gap-2"><Button disabled={pending} type="submit">{pending?"در حال ثبت…":"ساخت همکار"}</Button><ActionLink secondary href={root+suffix}>انصراف</ActionLink></div>
     </form>
   </div>;
@@ -145,6 +145,8 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
   const [selected,setSelected]=useState(initial);
   const [profile,setProfile]=useState({username:initial.username,display_name:initial.display_name||"",admin_note:initial.admin_note||""});
   const [tab,setTab]=useState(tabs.some(t=>t.id===initialTab)?initialTab:"profile");
+  const [visited,setVisited]=useState(()=>new Set([tabs.some(t=>t.id===initialTab)?initialTab:"profile"]));
+  function changeTab(id:string){setTab(id);setVisited(previous=>new Set([...previous,id]));}
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [pending,setPending]=useState(false);
@@ -193,17 +195,17 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
       <div><p className="pc-quiet">تعداد اشتراک‌ها</p><strong>{selected.subscription_count==null?"—":formatInt(selected.subscription_count)}</strong></div>
       <div><p className="pc-quiet">دسترسی خرید محصولات</p><strong>{formatInt(allowed)} محصول</strong></div>
     </div>
-    <FluidTabs items={tabs} value={tab} onChange={setTab}/>
+    <FluidTabs items={tabs} value={tab} onChange={changeTab} idPrefix="partner"/>
     {error&&!confirm&&<Banner>{error}</Banner>}{notice&&<Banner tone="ok">{notice}</Banner>}
-    <div hidden={tab!=="profile"} role="tabpanel" aria-label="مشخصات">
+    <div id="partner-panel-profile" hidden={tab!=="profile"} role="tabpanel" aria-labelledby="partner-tab-profile">
       <div className="pc-grid-two">
         <form className="pc-card pc-form-card" onSubmit={saveProfile}>
           <h2 className="pc-section-title">اطلاعات همکار</h2>
           <Field label="نام کاربری"><input className={inputClass} dir="ltr" required pattern={partnerPattern} value={profile.username} onChange={e=>setProfile({...profile,username:e.target.value})}/></Field>
-          <Field label="نام نمایشی (اختیاری)"><input className={inputClass} value={profile.display_name} onChange={e=>setProfile({...profile,display_name:e.target.value})}/></Field>
-          <Field label="یادداشت خصوصی مدیر"><textarea className={inputClass} rows={4} value={profile.admin_note} onChange={e=>setProfile({...profile,admin_note:e.target.value})}/></Field>
+          <Field label="نام نمایشی (اختیاری)"><input className={inputClass} maxLength={120} value={profile.display_name} onChange={e=>setProfile({...profile,display_name:e.target.value})}/></Field>
+          <Field label="یادداشت خصوصی مدیر"><textarea className={inputClass} rows={4} maxLength={4000} value={profile.admin_note} onChange={e=>setProfile({...profile,admin_note:e.target.value})}/></Field>
           <p className="pc-quiet">این یادداشت فقط برای مدیر نمایش داده می‌شود.</p>
-          <Button type="submit" disabled={pending}>ذخیرهٔ مشخصات</Button>
+          <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={pending}>ذخیرهٔ مشخصات</Button>
         </form>
         <section className="pc-card space-y-4">
           <h2 className="pc-section-title">اطلاعات حساب</h2>
@@ -216,19 +218,19 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
         </section>
       </div>
     </div>
-    <div hidden={tab!=="products"} role="tabpanel" aria-label="محصولات و تعرفه‌ها">
+    <div id="partner-panel-products" hidden={tab!=="products"} role="tabpanel" aria-labelledby="partner-tab-products">
       <PrivacyGate><div className="space-y-4">
         <section className="pc-card space-y-2"><h2 className="pc-section-title">محصولات و تعرفه‌ها</h2><p className="pc-quiet">نرخ خالی یعنی ارث‌بری نرخ پایه؛ نرخ صفر معتبر است. دسترسی خرید اشتراک جدید از همین رابطه در صفحهٔ محصول نیز ویرایش می‌شود و لغو آن اشتراک‌ها و اعتبارهای پیشین را حذف نمی‌کند.</p></section>
         {!selected.credits.length?<p className="pc-card pc-quiet">محصولی ثبت نشده است.</p>:<div className="pc-grid-two">{selected.credits.map(p=>p.relation?<RelationEditor key={p.id} productId={p.id} relation={p.relation} onSaved={r=>relationSaved(p.id,r)} title={<>{p.name} <ProductBadge product={p}/></>}/>:<section className="pc-card" key={p.id}><strong>{p.name}</strong><Banner>اطلاعات رابطه قابل دریافت نیست.</Banner></section>)}</div>}
       </div></PrivacyGate>
     </div>
-    <div hidden={tab!=="finance"} role="tabpanel" aria-label="حساب مالی" className="space-y-4">
-      <div className="pc-grid-two"><Wallet amount={selected.balance_toman}/><section className="pc-card space-y-3"><h2 className="pc-section-title">مدیریت دارایی</h2><p className="pc-quiet">کیف پول تومان و اعتبار مربوط به هر محصول مستقل هستند؛ تعدیل با پیش‌فاکتور و تأیید ثبت می‌شود.</p><ActionLink href={base+"/wallet"+suffix}>تعدیل موجودی تومان</ActionLink></section></div>
+    <div id="partner-panel-finance" hidden={tab!=="finance"} role="tabpanel" aria-labelledby="partner-tab-finance" className="space-y-4">
+      <div className="pc-grid-two"><Wallet amount={selected.balance_toman} fingerprint={selected.wallet_fingerprint} accountKey={selected.account_key}/><section className="pc-card space-y-3"><h2 className="pc-section-title">مدیریت دارایی</h2><p className="pc-quiet">کیف پول تومان و اعتبار مربوط به هر محصول مستقل هستند؛ تعدیل با پیش‌فاکتور و تأیید ثبت می‌شود.</p><ActionLink href={base+"/wallet"+suffix}>تعدیل موجودی تومان</ActionLink></section></div>
       <CreditRows items={selected.credits} base={base} context={context}/>
-      <LedgerPage scope="admin" partnerId={selected.id} embedded/>
+      {visited.has("finance")&&<LedgerPage scope="admin" partnerId={selected.id} embedded/>}
     </div>
-    <div hidden={tab!=="subscriptions"} role="tabpanel" aria-label="اشتراک‌ها"><PartnerSubscriptions partnerId={selected.id} context={context} initialQuery={initialSubQuery} initialPage={initialSubPage}/></div>
-    <div hidden={tab!=="security"} role="tabpanel" aria-label="امنیت و نشست‌ها"><PartnerSecurity partnerId={selected.id}/></div>
+    <div id="partner-panel-subscriptions" hidden={tab!=="subscriptions"} role="tabpanel" aria-labelledby="partner-tab-subscriptions">{visited.has("subscriptions")&&<PartnerSubscriptions partnerId={selected.id} context={context} initialQuery={initialSubQuery} initialPage={initialSubPage}/>}</div>
+    <div id="partner-panel-security" hidden={tab!=="security"} role="tabpanel" aria-labelledby="partner-tab-security">{visited.has("security")&&<PartnerSecurity partnerId={selected.id}/>}</div>
     {confirm&&<Modal title={confirm==="sales"?(selected.sales_suspended?"ازسرگیری فروش":"تعلیق فروش"):(selected.banned?"رفع مسدودی حساب":"مسدودی حساب")} error={error} onClose={()=>{if(!pending)setConfirm(null);}}>
       <Banner tone="warn">{confirm==="sales"?(selected.sales_suspended?"خریدهای جدید دوباره طبق مجوزها و دسترسی محصولات قابل انجام خواهند بود.":"ساخت، افزایش، تمدید و خرید جدید با تومان یا اعتبار محصول متوقف می‌شود. سرویس مشتریان قطع نمی‌شود و مدیریت غیرخریدی طبق مجوزها باقی می‌ماند."):(selected.banned?"فقط اشتراک‌هایی باز می‌شوند که به‌خاطر مسدودی همکار بسته شده‌اند.":"مسدودی حساب ورود همکار و اشتراک‌های باز او را می‌بندد.")}</Banner>
       <div className="mt-4 flex gap-2 flex-wrap"><Button disabled={pending} tone={confirm==="ban"&&!selected.banned?"danger":"primary"} onClick={changeState}>{pending?"در حال ثبت…":"تأیید"}</Button><Button disabled={pending} tone="ghost" onClick={()=>setConfirm(null)}>انصراف</Button></div>
@@ -277,7 +279,7 @@ function Adjustment({initial,context,wallet,initialProduct}:{initial:PartnerDeta
     }catch(err){
       setError(err instanceof Error?err.message:"ثبت تعدیل ناموفق بود.");
       if(err instanceof ApiError&&err.code==="financial_consent"){setReview(null);setFollowUp(false);}
-      else if(err instanceof ApiError&&(err.status===0||err.code==="operation_status"))setFollowUp(true);
+      else if(err instanceof ApiError&&(err.status===0||err.status>=500||err.code==="operation_status"))setFollowUp(true);
     }finally{inFlight.current=false;setPending(false);}
   }
   const current=wallet?selected.balance_toman:product?(asset==="gb"?product.credit_gb:product.credit_days):null;

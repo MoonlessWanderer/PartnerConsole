@@ -275,3 +275,118 @@ def test_adjustment_preview_is_exact_stale_safe_and_idempotent(db):
         admin_adjust(db, **body, actor=actor)
     db.rollback()
     assert db.scalar(select(func.count()).select_from(WalletLedger)) == 2
+
+
+def test_single_byte_above_max_is_rejected_even_when_rounded_display_matches(db, sim):
+    partner, product = seed(db)
+    with gateway(sim) as client:
+        sub, _, _ = create(db, partner, product, client)
+        product.max_order_gb = Decimal('100')
+        db.commit()
+        sim.users[sub.v2_user_id]['u'] = gb_to_bytes(80)-1
+        with pytest.raises(AppError):
+            quote(db, partner, product, client, action='increase', sub=sub, cap=180)
+        sim.users[sub.v2_user_id]['u'] += 1
+        assert quote(db, partner, product, client, action='increase', sub=sub, cap=180)['remaining_after_bytes'] == gb_to_bytes(100)
+
+
+def test_existing_operation_recovers_same_snapshot_after_policy_and_session_change(db, sim):
+    import httpx
+    from app.core.security import revoke_account_sessions
+    from app.services import consent
+    from app.services.money_sync import drive_operation
+    partner, product = seed(db)
+    with gateway(sim) as client:
+        sub, _, _ = create(db, partner, product, client)
+        client.financial_recovery_target = consent.recovery_target(product.panel)
+        session = _session(db, 'partner', partner)
+        params, proof, preview = _approved_increase(db, partner, product, sub, client, session, 110)
+        consent.authorize(db, proof, session, 'increase', params)
+        opening = partner.balance_toman
+        class LostReply:
+            def __getattr__(self, name):
+                return getattr(client, name)
+            def update_user(self, payload):
+                client.update_user(payload)
+                raise httpx.ReadTimeout('synthetic lost response')
+        with pytest.raises(AppError) as pending:
+            increase(db, partner, sub, LostReply(), cap=110)
+        assert pending.value.status_code == 503
+        db.rollback()
+        op = db.scalar(select(PanelOperation).where(PanelOperation.kind=='increase'))
+        assert op.status == 'pending'
+        db.info.pop('financial_consent')
+        partner.sales_suspended = True
+        product.archived = True
+        product.price_per_gb = 9000
+        product.allow_increase_gb = False
+        revoke_account_sessions(db, 'partner', partner.id)
+        db.commit()
+        outcome = drive_operation(db, op, client)
+        repeated = drive_operation(db, op, client)
+        assert outcome['charge'].toman == repeated['charge'].toman == preview['toman']
+        db.refresh(partner)
+        assert partner.balance_toman == opening-preview['toman']
+        assert db.scalar(select(func.count()).select_from(WalletLedger).where(WalletLedger.reason=='increase')) == 1
+
+
+def test_adjustment_http_replay_and_stale_balance(tmp_path, lab_url):
+    """Real API, persistent session and SQLite transaction across two HTTP confirmations."""
+    from concurrent.futures import ThreadPoolExecutor
+    import httpx
+    from local_http import local_server
+    from test_stage6_http import api_env, balance, confirmed_adjust, login, payload, prepare, ADMIN
+
+    with local_server(tmp_path, 'app.main:app', env=api_env(tmp_path, lab_url)) as (url, _), \
+            httpx.Client(base_url=url, trust_env=False, timeout=10) as api:
+        admin, partner, partner_id, _product = prepare(api, lab_url)
+        route = f'/api/admin/partners/{partner_id}/adjust'
+        args = {'amount': 125, 'asset': 'toman'}
+        reviewed = payload(api.post(route + '/quote', headers=admin, json=args))
+        assert (reviewed['before'], reviewed['amount'], reviewed['after']) == ('100000', '125', '100125')
+        exact = {**args, 'consent_token': reviewed['consent_token']}
+        second_admin_session = login(api, 'admin', ADMIN)
+        payload(api.post(route, headers=second_admin_session, json=exact), 409)
+        payload(api.post(route, headers=admin, json={**exact, 'amount': 126}), 409)
+        assert balance(api, partner) == 100000
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            futures = [workers.submit(api.post, route, headers=admin, json=exact) for _ in range(2)]
+            for future in futures:
+                payload(future.result())
+        assert balance(api, partner) == 100125
+        payload(api.post(route, headers=admin, json=exact))
+        assert balance(api, partner) == 100125
+        reviewed = payload(api.post(route + '/quote', headers=admin, json=args))
+        payload(confirmed_adjust(api, route, headers=second_admin_session, json={'amount': 50, 'asset': 'toman'}))
+        payload(api.post(route, headers=admin, json={**args, 'consent_token': reviewed['consent_token']}), 409)
+        assert balance(api, partner) == 100175
+        ledger = payload(api.get('/api/partner/ledger', headers=partner))['items']
+        assert sorted((int(row['amount']) for row in ledger if row['reason'] == 'admin_adjust')) == [50, 125, 100000]
+
+
+def test_completed_nonfinancial_subscription_events_do_not_enter_recovery_or_wallet(db, sim):
+    import json
+    from app.services.money_sync import list_operations
+    from app.services.reporting import timeline
+    from app.services.subscriptions import reset_link, set_subscription_ban
+    partner, product = seed(db)
+    with gateway(sim) as client:
+        sub, _, _ = create(db, partner, product, client)
+        actor = Actor('partner', partner.id)
+        before = partner.balance_toman
+        ledger = db.scalars(select(WalletLedger.id).order_by(WalletLedger.id)).all()
+        for banned in (True, False):
+            set_subscription_ban(db, sub_id=sub.id, partner_id=partner.id, banned=banned, actor=actor, gateway=client)
+        reset_link(db, sub_id=sub.id, partner_id=partner.id, gateway=client)
+        db.commit()
+        rows = db.scalars(select(PanelOperation).where(PanelOperation.kind.in_(('ban', 'unban', 'reset_link'))).order_by(PanelOperation.id)).all()
+        assert [op.kind for op in rows] == ['ban', 'unban', 'reset_link']
+        for op in rows:
+            assert op.status == 'completed' and op.subscription_id == sub.id
+            data = json.loads(op.payload)
+            assert data['actor_id'] == actor.id and data['actor_type'] == actor.type
+            assert not any(key in data for key in ('subscribe_url', 'token', 'charge'))
+        assert db.scalars(select(WalletLedger.id).order_by(WalletLedger.id)).all() == ledger
+        assert partner.balance_toman == before
+        assert [op['kind'] for op in list_operations(db)] == ['create']
+        assert {op['kind'] for op in timeline(db, partner.id, sub.id, 10)['items']} == {'ban', 'unban', 'reset_link', 'create'}

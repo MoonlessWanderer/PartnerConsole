@@ -142,13 +142,17 @@ See the [production recovery procedure](dev/docs/guides/production-bootstrap.md)
 
 ## Admin credentials
 
-Run `sudo partnerconsole credentials` in a terminal or select **Admin Credentials** in the installer menu. The command uses the installer-managed local MySQL database from the root-owned `config/api.env`. Select an existing administrator by ID. If you rename the administrator named by `ADMIN_USERNAME`, the command also updates that setting. Password prompts hide the input. Already issued tokens remain valid until expiry or revocation.
+Run `sudo partnerconsole credentials` in a terminal or select **Admin Credentials** in the installer menu. The command uses the installer-managed local MySQL database from the root-owned `config/api.env`. Select an existing administrator by ID. If you rename the administrator named by `ADMIN_USERNAME`, the command also updates that setting; renaming preserves the stable account ID. Password prompts hide the input. Resetting an administrator password atomically revokes all existing sessions for that administrator and requires sign-in again.
 
 For manual installations, use `bash scripts/reset-admin-password.sh --confirm-database USERNAME` after reviewing the database displayed by the same script without arguments.
 
 ## Browser sessions
 
 Administrator and partner sessions on the same web origin share browser storage. The most recent sign-in replaces the saved session across tabs in the same profile. Use two separate browser profiles to stay signed in to both roles.
+
+The Account / Security screens list server-recorded sessions and recent sign-ins. Users may revoke an individual or other session; administrators may revoke sessions and reset passwords of the selected partner without signing in as them. Password changes revoke every session of the affected account. A legacy token without a corresponding session row is not migrated into a fabricated session: after upgrading to Alembic head `0009_account_notices`, users must sign in once again. Session/history records begin with actual activity in this version.
+
+The installable PWA caches public build assets and an offline explanation only. API and private navigation responses are network-only; purchases, adjustments and other mutations do not execute or queue offline.
 
 ## Development and release
 
@@ -216,7 +220,9 @@ Development defaults to SQLite at `backend/data/partner.db`. MySQL tests require
 ### Billing rules
 
 - The toman wallet is shared across products. Data and day credits belong to individual products.
-- Provisioning and upgrades consume matching product credit first, then charge any shortfall at that product's rate. Reducing or deleting a subscription returns product credit.
+- Provisioning and upgrades consume matching product credit first, then charge any shortfall at the effective partner–product rate. Each nullable rate override inherits the product rate independently; zero is a valid override. Reducing or deleting a subscription returns product credit only after the panel result is established.
+- Access to new subscriptions, disjoint operation permissions, archive status and partner sales suspension are enforced by the API. The optional product order limits apply to the final available volume and calendar days on create/increase, not the unchanged dimensions or refund/reset operations. Existing subscriptions and credits remain linked to their original product.
+- Product and partner settings use explicit field-scoped, version-checked updates. Financial mutations use quotes bound to current session and effective terms; a replay cannot debit or refund twice. Historical pending/attention operations retain their recovery path.
 - Link resets are free. Resetting traffic costs `floor(usage × price_per_gb)`.
 - V2Board remains the source for subscription URLs, usage, and subscriber email. The application tracks the stable `v2_user_id`.
 - Dates use the Persian calendar and the `Asia/Tehran` time zone.
@@ -254,7 +260,7 @@ Backend and frontend tests live under `dev/tests/`. The simulated V2Board panel 
 
 - Use a random `SECRET_KEY` of at least 32 characters and an initial administrator password between 12 and 200 characters. Use independent, random values for optional JWT and panel encryption keys. Preserve the key that protects existing panel credentials when planning a rotation.
 - Use `ENVIRONMENT=production` and exact HTTPS origins in `CORS_ORIGINS`. The application uses Bearer tokens and currently stores them in browser local storage. Trust forwarded client IPs only from the designated reverse proxy.
-- Login throttling and session revocation persist in the database. Login allows up to eight attempts per account and role and 40 per IP and role within ten minutes. The default API limit is 120 requests per minute per account and role. Logout revokes the current session. The `0005_security_state` migration adds the throttle and revocation tables.
+- Login throttling and session revocation persist in the database. Login allows up to eight attempts per account and role and 40 per IP and role within ten minutes. The default API limit is 120 requests per minute per account and role. Logout revokes the current session; account password changes revoke all sessions for that account. `0005_security_state` introduces throttle/revocation storage, and `0007_account_sessions` adds durable sessions and login history. The current migration head is `0009_account_notices`. Keep pre-upgrade backups and restore only in a separate, explicitly selected database; prior tokens without a session row require reauthentication after upgrade.
 - Private V2Board destinations require an exact allowlisted origin in `PANEL_PRIVATE_ORIGINS`. Public production origins use HTTPS. The client checks the IP used for each connection, rejects redirects and unsafe addresses, and requires an uncompressed response of at most 2 MiB. Invalid upstream data does not establish that a subscription was deleted.
 - Keep backups and environment files outside version control. Verify the published installer hash before running it as root.
 

@@ -1,4 +1,4 @@
-from app.models.notification_state import NotificationRead
+from app.models.notification_state import AccountNoticeEvent, NotificationRead
 from app.models.auth_state import AccountSession, LoginEvent, LoginThrottle, RevokedToken
 from app.models.entities import (
     AdminUser,
@@ -14,6 +14,7 @@ from app.models.entities import (
 )
 
 __all__ = [
+    "AccountNoticeEvent",
     "NotificationRead",
     "AccountSession",
     "LoginEvent",

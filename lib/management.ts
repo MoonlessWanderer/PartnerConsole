@@ -57,11 +57,12 @@ export type PartnerProductCredit = ManagedProduct & {
 export type ManagedPartner = {
   id: number; username: string; balance_toman: number; banned: boolean;
   created_jalali?: string | null; display_name: string | null; admin_note?: string | null;
-  sales_suspended: boolean; version: number; subscription_count?: number;
+  sales_suspended: boolean; version: number; subscription_count?: number; wallet_fingerprint?: string; account_key?: string;
 };
 export type PartnerDetail = ManagedPartner & { credits: PartnerProductCredit[] };
 export type ProductSave = { product: ManagedProduct; warnings: string[] };
-export type RelationPatch = Partial<Pick<PartnerProductRelation,"purchase_allowed"|"price_per_gb"|"price_per_day">>;
+export type RelationPatch = {purchase_allowed?: boolean | null; price_per_gb?: string | null; price_per_day?: string | null};
+export type ProductPatch = Partial<Omit<ManagedProduct,"price_per_gb"|"price_per_day">> & {price_per_gb?: string; price_per_day?: string};
 
 export const productStatus = (p: Pick<ManagedProduct, "active" | "archived">) =>
   p.archived ? "archived" : p.active ? "active" : "disabled";

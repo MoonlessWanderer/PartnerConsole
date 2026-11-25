@@ -12,6 +12,7 @@ from app.core.deps import get_db
 from app.core.errors import AppError
 from app.core.security import (check_password, ensure_session_active, hash_password, lock_account,
                                revoke_account_sessions)
+from app.models.notification_state import AccountNoticeEvent
 from app.models import AccountSession, AdminUser, LoginEvent, Partner
 
 router = APIRouter(tags=["account"])
@@ -114,6 +115,7 @@ def _change_password(db: Session, request: Request, role: str, user_id: int, bod
         raise AppError("رمز مدیر باید ۱۲ تا ۲۰۰ نویسه و غیرپیش‌فرض باشد")
     owner.password_hash = hash_password(body.new_password)
     count = revoke_account_sessions(db, role, user_id)
+    db.add(AccountNoticeEvent(role=role, owner_id=user_id, kind="password_changed"))
     db.commit()
     return {"ok": True, "revoked": count, "reauthenticate": True}
 
@@ -137,6 +139,7 @@ def reset_partner_password(partner_id: int, body: PasswordReset, request: Reques
     partner = _partner(db, partner_id, lock=True)
     partner.password_hash = hash_password(body.new_password)
     count = revoke_account_sessions(db, "partner", partner.id)
+    db.add(AccountNoticeEvent(role="partner", owner_id=partner.id, kind="password_reset"))
     db.commit()
     return {"ok": True, "revoked": count, "reauthenticate": False}
 

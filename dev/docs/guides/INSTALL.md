@@ -115,7 +115,7 @@ runuser -u ppv1 -- bash /srv/partnerconsole/start.sh
 runuser -u ppv1 -- bash /srv/partnerconsole/status.sh
 ```
 
-Enter and confirm a unique password of at least 12 characters at the hidden bootstrap prompts. Production workers do not run migrations on startup. The expected Alembic head is `0005_security_state`.
+Enter and confirm a unique password of at least 12 characters at the hidden bootstrap prompts. Production workers do not run migrations on startup. The expected Alembic head is `0009_account_notices`. An upgrade from the previous schema requires users to sign in again because tokens issued without a persisted session are not accepted; existing financial records and prior recovery journals must be retained. Back up and rehearse migration on an isolated database first.
 
 Verify the services from the server itself.
 

@@ -17,7 +17,7 @@ from app.models import Partner, PartnerProductCredit, PartnerProductPolicy, Prod
 from app.schemas.dto import ChangeSubIn, ConfirmationIn, CreateSubIn, LoginIn, NoteIn, QuoteIn
 from app.services import consent
 from app.services.money_sync import drive_operation
-from app.services.billing import dec_str, qgb
+from app.services.billing import dec_str
 from app.services.panels import client_for_panel
 from app.services.present import present_ledger, present_live, present_product, present_subscription
 from app.services.product_policy import EffectivePolicy
@@ -358,7 +358,9 @@ def remove(sub_id: int, request: Request, body: ConfirmationIn | None = None,
 def reset_sub_link(sub_id: int, db: Session = Depends(get_db), partner: Partner = Depends(current_partner)):
     sub = get_subscription(db, sub_id, partner.id)
     with client_for_panel(sub.product.panel) as gateway:
-        return reset_link(db, sub_id=sub_id, partner_id=partner.id, gateway=gateway)
+        result = reset_link(db, sub_id=sub_id, partner_id=partner.id, gateway=gateway)
+    db.commit()
+    return result
 
 
 @router.post("/subscriptions/{sub_id}/reset-traffic")
@@ -389,7 +391,9 @@ def ban(sub_id: int, db: Session = Depends(get_db), partner: Partner = Depends(c
             actor=_actor(partner),
             gateway=gateway,
         )
-    return present_subscription(updated)
+    result = present_subscription(updated)
+    db.commit()
+    return result
 
 
 @router.post("/subscriptions/{sub_id}/unban")
@@ -404,7 +408,9 @@ def unban(sub_id: int, db: Session = Depends(get_db), partner: Partner = Depends
             actor=_actor(partner),
             gateway=gateway,
         )
-    return present_subscription(updated)
+    result = present_subscription(updated)
+    db.commit()
+    return result
 
 
 @router.post("/subscriptions/{sub_id}/note")

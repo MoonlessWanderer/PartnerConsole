@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Change one existing admin. Password hashing is the application's own function.
-# A new password does not revoke JWTs: sessions carry the admin id, and the
-# existing maintenance command says to rotate ADMIN_JWT_SECRET for that.
+# Password changes revoke all sessions of the selected administrator in the
+# same database transaction; renaming preserves the stable account ID.
 
 pp_credentials_python() {
   local status=0
@@ -81,7 +81,7 @@ with SessionLocal() as db:
         print("Admin not found.")
         raise SystemExit(2)
 PY
-  echo "Existing sessions stay signed in."
+  echo "Changing the password signs this administrator out on every device."
   read -r -s -p "New password: " first </dev/tty || return 1
   printf '\n'
   read -r -s -p "Repeat password: " second </dev/tty || return 1
@@ -99,7 +99,7 @@ except ValueError as exc:
     print(exc)
     raise SystemExit(2) from None
 ' "$admin_id" || return 1
-  echo "Password updated. Existing sessions stay valid until they expire or you rotate ADMIN_JWT_SECRET."
+  echo "Password updated. Existing sessions for this administrator have been revoked. Sign in again."
 }
 
 pp_credentials_menu() {

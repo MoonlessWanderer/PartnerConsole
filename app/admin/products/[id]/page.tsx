@@ -4,7 +4,7 @@ import { FormEvent, Suspense, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { formatDays, formatGb, formatInt } from "@/lib/format";
-import { operationLabels, type ManagedProduct, type PartnerProductRelation, type Permission, type Preset, type ProductSave } from "@/lib/management";
+import { operationLabels, type ManagedProduct, type PartnerProductRelation, type Permission, type Preset, type ProductSave, type ProductPatch } from "@/lib/management";
 import { Badge, Banner, Button, Field, inputClass } from "@/components/ui";
 import { Facts, PageHead } from "@/components/Design";
 import { ManagementLoading, PrivacyGate, ProductBadge, RelationEditor } from "@/components/Management";
@@ -49,10 +49,10 @@ function PresetEditor({productId,preset,onSaved,onDeleted}:{productId:number;pre
   return <form className="pc-card pc-form-card" onSubmit={save}>
     <div className="flex items-center justify-between flex-wrap gap-2"><h3 className="pc-section-title">{preset?preset.title:"افزودن الگو"}</h3>{preset&&<Badge tone={preset.active?"ok":"slate"}>{preset.active?"فعال":"غیرفعال"}</Badge>}</div>
     <fieldset className="space-y-3" disabled={pending}>
-      <Field label="عنوان الگو"><input className={inputClass} required value={title} onChange={e=>setTitle(e.target.value)}/></Field>
-      <div className="pc-form-pair">
-        <Field label="حجم سفارش (گیگ)"><input className={inputClass} min="1" step="0.000001" type="number" required value={gb} onChange={e=>setGb(e.target.value)}/></Field>
-        <Field label="مدت سفارش (روز)"><input className={inputClass} min="1" step="1" type="number" required value={days} onChange={e=>setDays(e.target.value)}/></Field>
+      <Field label="عنوان الگو"><input className={inputClass} required maxLength={120} value={title} onChange={e=>setTitle(e.target.value)}/></Field>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label="حجم سفارش (گیگ)"><input className={inputClass} min="1" max="1000000" step="0.000001" type="number" required value={gb} onChange={e=>setGb(e.target.value)}/></Field>
+        <Field label="مدت سفارش (روز)"><input className={inputClass} min="1" max="3650" step="1" type="number" required value={days} onChange={e=>setDays(e.target.value)}/></Field>
         <Field label="ترتیب نمایش"><input className={inputClass} min="0" step="1" type="number" required value={order} onChange={e=>setOrder(e.target.value)}/></Field>
         <label className="flex gap-3 items-center py-2"><input type="checkbox" checked={active} onChange={e=>setActive(e.target.checked)}/>فعال برای نمایش</label>
       </div>
@@ -78,6 +78,7 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
   const {privacy}=usePreferences();
   const [general,setGeneral]=useState({name:initial.name,email_domain:initial.email_domain,description:initial.description||""});
   const [rates,setRates]=useState({price_per_gb:String(initial.price_per_gb),price_per_day:String(initial.price_per_day)});
+  const [limitError,setLimitError]=useState<{field:string;message:string}|null>(null);
   const [limits,setLimits]=useState({min_order_gb:initial.min_order_gb||"",max_order_gb:initial.max_order_gb||"",min_order_days:initial.min_order_days==null?"":String(initial.min_order_days),max_order_days:initial.max_order_days==null?"":String(initial.max_order_days)});
   const [permissions,setPermissions]=useState(()=>Object.fromEntries((Object.keys(operationLabels) as Permission[]).map(key=>[key,initial[key]])) as Record<Permission,boolean>);
   const [access,setAccess]=useState(initial.purchase_access);
@@ -90,7 +91,7 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
     api<{items:PartnerProductRelation[]}>(route+"/partners").then(data=>{if(alive)setRelations(data.items);}).catch(err=>{if(alive)setRelationError(err.message);});
     return()=>{alive=false;};
   },[route]);
-  async function save(body:Partial<ManagedProduct>,section:string){
+  async function save(body:ProductPatch,section:string){
     if(inFlight.current||(section==="rates"&&privacy))return;
     inFlight.current=true;setPending(true);setError("");setNotice("");setWarnings([]);
     try {
@@ -110,6 +111,20 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
   function updatePreset(value:Preset){setPresets(old=>old.some(p=>p.id===value.id)?old.map(p=>p.id===value.id?value:p):[...old,value]);}
   const formSubmit=(handler:()=>Promise<void>)=>(e:FormEvent)=>{e.preventDefault();void handler();};
   const inputLimit=(s:string)=>s.trim()===""?null:s.trim();
+  function saveLimits(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    setLimitError(null);
+    const volMin=inputLimit(limits.min_order_gb),volMax=inputLimit(limits.max_order_gb);
+    const dayMin=inputLimit(limits.min_order_days),dayMax=inputLimit(limits.max_order_days);
+    const issue=volMin!==null&&volMax!==null&&Number(volMin)>Number(volMax)?{field:"max_order_gb",message:"حداکثر حجم نباید از حداقل کمتر باشد."}:
+      dayMin!==null&&dayMax!==null&&Number(dayMin)>Number(dayMax)?{field:"max_order_days",message:"حداکثر مدت نباید از حداقل کمتر باشد."}:null;
+    if(issue){
+      setLimitError(issue);
+      event.currentTarget.querySelector<HTMLInputElement>(`#limit-${issue.field}`)?.focus();
+      return;
+    }
+    void save({min_order_gb:volMin,max_order_gb:volMax,min_order_days:dayMin===null?null:Number(dayMin),max_order_days:dayMax===null?null:Number(dayMax)},"limits");
+  }
 
   function relationList(mode:"rates"|"access"){
     return relationError?<Banner>{relationError}</Banner>:relations===null?<ManagementLoading label="در حال دریافت همکاران…"/>:
@@ -117,20 +132,20 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
   }
   return <div className="space-y-4">
     <PageHead title={product.name} description="تنظیمات محصول" back={{href:back,label:"محصولات"}} action={<ProductBadge product={product}/>}/>
-    <FluidTabs items={tabs} value={tab} onChange={setTab}/>
+    <FluidTabs items={tabs} value={tab} onChange={setTab} idPrefix="product"/>
     {error&&!confirm&&<Banner>{error}</Banner>}{notice&&<Banner tone="ok">{notice}</Banner>}
     {warnings.map(w=><Banner key={w} tone="warn">{w}</Banner>)}
-    <div hidden={tab!=="general"} role="tabpanel" aria-label="اطلاعات عمومی">
+    <div id="product-panel-general" hidden={tab!=="general"} role="tabpanel" aria-labelledby="product-tab-general">
       <div className="pc-grid-two">
         <form className="pc-card pc-form-card" onSubmit={formSubmit(()=>save({...general,description:general.description.trim()||null},"general"))}>
           <h2 className="pc-section-title">اطلاعات عمومی</h2>
           <fieldset className="space-y-3" disabled={pending}>
-            <Field label="نام محصول"><input className={inputClass} required value={general.name} onChange={e=>setGeneral({...general,name:e.target.value})}/></Field>
-            <Field label="دامنهٔ اشتراک‌های جدید"><input className={inputClass} required dir="ltr" value={general.email_domain} onChange={e=>setGeneral({...general,email_domain:e.target.value})}/></Field>
+            <Field label="نام محصول"><input className={inputClass} required maxLength={120} value={general.name} onChange={e=>setGeneral({...general,name:e.target.value})}/></Field>
+            <Field label="دامنهٔ اشتراک‌های جدید"><input className={inputClass} required maxLength={200} dir="ltr" value={general.email_domain} onChange={e=>setGeneral({...general,email_domain:e.target.value})}/></Field>
             <p className="pc-quiet">اشتراک‌های قدیمی هویت قبلی خود را حفظ می‌کنند. دامنهٔ جدید فقط برای ساخت اشتراک جدید است.</p>
-            <Field label="توضیحات برای همکار"><textarea className={inputClass} rows={4} value={general.description} onChange={e=>setGeneral({...general,description:e.target.value})}/></Field>
+            <Field label="توضیحات برای همکار"><textarea className={inputClass} rows={4} maxLength={4000} value={general.description} onChange={e=>setGeneral({...general,description:e.target.value})}/></Field>
           </fieldset>
-          <Button type="submit" disabled={pending}>ذخیرهٔ اطلاعات</Button>
+          <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={pending}>ذخیرهٔ اطلاعات</Button>
         </form>
         <section className="pc-card space-y-3">
           <h2 className="pc-section-title">اتصال محصول</h2>
@@ -143,47 +158,48 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
         </section>
       </div>
     </div>
-    <div hidden={tab!=="rates"} role="tabpanel" aria-label="تعرفه‌ها" className="space-y-4">
-      <PrivacyGate><form className="pc-card pc-form-card" onSubmit={formSubmit(()=>save({price_per_gb:Number(rates.price_per_gb),price_per_day:Number(rates.price_per_day)},"rates"))}>
+    <div id="product-panel-rates" hidden={tab!=="rates"} role="tabpanel" aria-labelledby="product-tab-rates" className="space-y-4">
+      <PrivacyGate><form className="pc-card pc-form-card" onSubmit={formSubmit(()=>save({price_per_gb:rates.price_per_gb.trim(),price_per_day:rates.price_per_day.trim()},"rates"))}>
         <h2 className="pc-section-title">تعرفهٔ پایه</h2>
-        <div className="pc-form-pair">
-          <Field label="تومان هر گیگابایت"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" required value={rates.price_per_gb} onChange={e=>setRates({...rates,price_per_gb:e.target.value})}/></Field>
-          <Field label="تومان هر روز"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" required value={rates.price_per_day} onChange={e=>setRates({...rates,price_per_day:e.target.value})}/></Field>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="تومان هر گیگابایت"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" required disabled={pending} value={rates.price_per_gb} onChange={e=>setRates({...rates,price_per_gb:e.target.value})}/></Field>
+          <Field label="تومان هر روز"><input className={inputClass+" pc-financial-input"} type="number" min="0" step="1" required disabled={pending} value={rates.price_per_day} onChange={e=>setRates({...rates,price_per_day:e.target.value})}/></Field>
         </div>
         <p className="pc-quiet">تعرفهٔ پایه در صورت ارث‌بری استفاده می‌شود. نرخ اختصاصی صفر معتبر است.</p>
-        <Button type="submit" disabled={pending||privacy}>ذخیرهٔ تعرفهٔ پایه</Button>
+        <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={pending||privacy}>ذخیرهٔ تعرفهٔ پایه</Button>
       </form>
       <h2 className="pc-section-title mt-4">تعرفهٔ اختصاصی همکاران</h2>
       {relationList("rates")}</PrivacyGate>
     </div>
-    <div hidden={tab!=="limits"} role="tabpanel" aria-label="محدودیت سفارش">
-      <form className="pc-card pc-form-card" onSubmit={formSubmit(()=>save({min_order_gb:inputLimit(limits.min_order_gb),max_order_gb:inputLimit(limits.max_order_gb),min_order_days:limits.min_order_days===""?null:Number(limits.min_order_days),max_order_days:limits.max_order_days===""?null:Number(limits.max_order_days)},"limits"))}>
+    <div id="product-panel-limits" hidden={tab!=="limits"} role="tabpanel" aria-labelledby="product-tab-limits">
+      <form className="pc-card pc-form-card" onSubmit={saveLimits}>
         <h2 className="pc-section-title">محدودیت سفارش و تمدید</h2>
-        <div className="pc-form-pair">
-          {(["min_order_gb","max_order_gb","min_order_days","max_order_days"] as const).map((key,i)=><Field key={key} label={["حداقل حجم قابل استفاده (گیگ)","حداکثر حجم قابل استفاده (گیگ)","حداقل مدت (روز)","حداکثر مدت (روز)"][i]}><input className={inputClass} type="number" placeholder="بدون محدودیت اضافه" min={key.endsWith("_gb")?"0.000001":"1"} step={key.endsWith("_gb")?"0.000001":"1"} value={limits[key]} onChange={e=>setLimits({...limits,[key]:e.target.value})}/></Field>)}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {(["min_order_gb","max_order_gb","min_order_days","max_order_days"] as const).map((key,i)=><Field key={key} label={["حداقل حجم قابل استفاده (گیگ)","حداکثر حجم قابل استفاده (گیگ)","حداقل مدت (روز)","حداکثر مدت (روز)"][i]}><input className={inputClass} id={"limit-"+key} type="number" placeholder="بدون محدودیت اضافه" disabled={pending} min={key.endsWith("_gb")?"0.000001":"1"} max={key.endsWith("_gb")?"1000000":"3650"} step={key.endsWith("_gb")?"0.000001":"1"} value={limits[key]} aria-invalid={limitError?.field===key} aria-describedby={limitError?.field===key?"limit-error":undefined} onChange={e=>{setLimitError(null);setLimits({...limits,[key]:e.target.value});}}/></Field>)}
         </div>
+        {limitError&&<div id="limit-error"><Banner>{limitError.message}</Banner></div>}
         <Banner tone="warn">در تمدید، این حدود تنها بر بُعد افزوده‌شده و باقیماندهٔ پس از عملیات اعمال می‌شوند. مقدار خالی یعنی بدون محدودیت تجاری اضافه؛ حدود فنی همچنان برقرار است.</Banner>
-        <Button type="submit" disabled={pending}>ذخیرهٔ محدودیت سفارش</Button>
+        <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={pending}>ذخیرهٔ محدودیت سفارش</Button>
       </form>
     </div>
-    <div hidden={tab!=="permissions"} role="tabpanel" aria-label="عملیات مجاز">
+    <div id="product-panel-permissions" hidden={tab!=="permissions"} role="tabpanel" aria-labelledby="product-tab-permissions">
       <form className="pc-card pc-form-card" onSubmit={formSubmit(()=>save(permissions,"permissions"))}>
         <h2 className="pc-section-title">عملیات قابل ارائه</h2>
         <p className="pc-quiet">هر عملیات مستقل است؛ درخواست ترکیبی به مجوز هر دو جزء نیاز دارد.</p>
-        <fieldset className="divide-y divide-[var(--pc-line)]" disabled={pending}>{(Object.keys(operationLabels) as Permission[]).map(key=><label key={key} className="flex justify-between items-center gap-3 py-3"><span>{operationLabels[key]}</span><input className="h-5 w-5" type="checkbox" checked={permissions[key]} onChange={e=>setPermissions({...permissions,[key]:e.target.checked})}/></label>)}</fieldset>
-        <Button type="submit" disabled={pending}>ذخیرهٔ عملیات مجاز</Button>
+        <fieldset className="divide-y divide-[var(--pc-border)]" disabled={pending}>{(Object.keys(operationLabels) as Permission[]).map(key=><label key={key} className="flex justify-between items-center gap-3 py-3"><span>{operationLabels[key]}</span><input className="h-5 w-5" type="checkbox" checked={permissions[key]} onChange={e=>setPermissions({...permissions,[key]:e.target.checked})}/></label>)}</fieldset>
+        <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={pending}>ذخیرهٔ عملیات مجاز</Button>
       </form>
     </div>
-    <div hidden={tab!=="access"} role="tabpanel" aria-label="دسترسی همکاران" className="space-y-4">
+    <div id="product-panel-access" hidden={tab!=="access"} role="tabpanel" aria-labelledby="product-tab-access" className="space-y-4">
       <form className="pc-card pc-form-card" onSubmit={formSubmit(()=>save({purchase_access:access},"access"))}>
         <h2 className="pc-section-title">سیاست دسترسی خرید جدید</h2>
-        <Field label="دسترسی پیش‌فرض"><select className={inputClass} value={access} onChange={e=>setAccess(e.target.value as typeof access)}><option value="all">همهٔ همکاران</option><option value="selected">همکاران انتخاب‌شده</option></select></Field>
+        <Field label="دسترسی پیش‌فرض"><select className={inputClass} value={access} disabled={pending} onChange={e=>setAccess(e.target.value as typeof access)}><option value="all">همهٔ همکاران</option><option value="selected">همکاران انتخاب‌شده</option></select></Field>
         <p className="pc-quiet">لغو خرید جدید، دارایی، اشتراک یا سوابق قبلی را حذف نمی‌کند. استثناهای زیر در هر دو صفحهٔ محصول و همکار یکسان هستند.</p>
-        <Button type="submit" disabled={pending}>ذخیرهٔ سیاست</Button>
+        <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={pending}>ذخیرهٔ سیاست</Button>
       </form>
       {relationList("access")}
     </div>
-    <div hidden={tab!=="presets"} role="tabpanel" aria-label="سفارش‌های پیشنهادی" className="space-y-4">
+    <div id="product-panel-presets" hidden={tab!=="presets"} role="tabpanel" aria-labelledby="product-tab-presets" className="space-y-4">
       <section className="pc-card space-y-2"><h2 className="pc-section-title">سفارش‌های پیشنهادی</h2><p className="pc-quiet">هر الگو تنها فرم سفارش را پر می‌کند. ثبت خرید به بررسی محدودیت‌ها و رضایت مالی نیاز دارد.</p></section>
       <div className="pc-grid-two">
         {[...presets].sort((a,b)=>a.sort_order-b.sort_order||a.id-b.id).map(p=><PresetEditor key={p.id} productId={product.id} preset={p} onSaved={updatePreset} onDeleted={id=>setPresets(old=>old.filter(p=>p.id!==id))}/>)}

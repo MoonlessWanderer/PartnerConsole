@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState, type RefObject } from "react";
 import { SubscriptionFilters, subscriptionQuery } from "@/components/SubscriptionFilters";
-import { Badge, Banner } from "@/components/ui";
+import { Badge, Banner, Skeleton } from "@/components/ui";
 import { Icon, IconTile } from "@/components/Icons";
 import { api } from "@/lib/api";
 import { STATUS_LABEL, formatDate, formatDays, formatGb, formatInt } from "@/lib/format";
@@ -187,6 +187,7 @@ function SubscriptionResults({
       <p className={styles.count} id="partner-subscription-count" role="status">
         {data ? `${formatInt(data.total)} اشتراک` : "در حال بارگذاری اشتراک‌ها…"}
       </p>
+      {!data&&<Skeleton label="در حال بارگذاری اشتراک‌ها…"/>}
       {data && (
         <>
           {data.items.length ? (

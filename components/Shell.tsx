@@ -136,8 +136,8 @@ export function AppShell({ role, items, loginPath, children }: {
     <aside className="pc-side pc-desktop-only" aria-label={roleLabel}>
       <div className="pc-side-brand"><Link href={home} aria-label="خانهٔ پنل"><BrandMark /></Link></div>
       <p className="pc-side-role">{roleLabel}</p>
-      <button className="pc-collapse pc-tool" type="button" aria-label={collapsed ? "باز کردن سایدبار" : "جمع کردن سایدبار"} aria-expanded={!collapsed} title={collapsed ? "باز کردن سایدبار" : "جمع کردن سایدبار"} onClick={() => setCollapsed(!collapsed)}><Icon name="collapse" /><span className="pc-nav-text">جمع کردن منو</span></button>
       <nav aria-label="منوی اصلی">{groupedNav()}</nav>
+      <button className="pc-collapse pc-tool" type="button" aria-label={collapsed ? "باز کردن سایدبار" : "جمع کردن سایدبار"} aria-expanded={!collapsed} title={collapsed ? "باز کردن سایدبار" : "جمع کردن سایدبار"} onClick={() => setCollapsed(!collapsed)}><Icon name="collapse" /><span className="pc-nav-text">جمع کردن منو</span></button>
       {account()}
     </aside>
     <div className="pc-shell-content">

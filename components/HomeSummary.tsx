@@ -10,7 +10,7 @@ import type { Scope,LedgerRow } from "@/components/FinancialActivity";
 import type { SubscriptionRow } from "@/lib/types";
 import { Money } from "@/components/FinancialActivity";
 
-export type Summary = {subscription_count:number; states:Record<string,number>;near_expiry_count:number;near_expiry:SubscriptionRow[];recent:LedgerRow[];panels?:number;products?:number;partners?:number;username?:string;display_name?:string|null;sales_suspended?:boolean;balance_toman?:number;account_key?:string;wallet_fingerprint?:string;credits?:{id:number;name:string;credit_gb:string;credit_days:number}[]};
+export type Summary = {subscription_count:number; states:Record<string,number>;near_expiry_count:number;near_expiry:SubscriptionRow[];recent:LedgerRow[];panels?:number;products?:number;partners?:number;username?:string;display_name?:string|null;sales_suspended?:boolean;buyable_product_count?:number;balance_toman?:number;account_key?:string;wallet_fingerprint?:string;credits?:{id:number;name:string;credit_gb:string;credit_days:number}[]};
 export function useHomeSummary(scope:Scope){
   const [summary,setSummary]=useState<Summary|null>(null);const [error,setError]=useState("");
   useEffect(()=>{let active=true;api<Summary>(`/${scope}/home-summary`).then(v=>active&&setSummary(v)).catch(err=>active&&setError(err.message));return()=>{active=false;};},[scope]);

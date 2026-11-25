@@ -22,9 +22,10 @@ from app.core.timeutil import (
     TZ, end_of_day_ts, format_datetime_jalali, format_jalali_date, format_jalali_ts,
     now_tehran, parse_jalali_to_date, today_tehran,
 )
-from app.models import Panel, PanelOperation, Partner, PartnerProductCredit, Product, Subscription, WalletLedger
-from app.models.notification_state import NotificationRead
+from app.models import Panel, PanelOperation, Partner, PartnerProductCredit, PartnerProductPolicy, Product, Subscription, WalletLedger
+from app.models.notification_state import AccountNoticeEvent, NotificationRead
 from app.services.present import present_ledger, present_subscription
+from app.services.product_policy import EffectivePolicy
 
 PURCHASES = ("create", "increase", "reset_traffic")
 REFUNDS = ("decrease", "delete")
@@ -45,7 +46,8 @@ def period(start: str | None, end: str | None, *, default_days: int = 30):
 
 
 def _json_number(db: Session, path: str):
-    raw = func.json_extract(PanelOperation.payload, path)
+    safe_payload = case((func.json_valid(PanelOperation.payload) == 1, PanelOperation.payload), else_=literal("{}"))
+    raw = func.json_extract(safe_payload, path)
     if db.get_bind().dialect.name == "mysql":
         raw = func.json_unquote(raw)
     return cast(func.nullif(raw, "null"), Numeric(24, 6))
@@ -133,7 +135,7 @@ def operation_receipt(op: PanelOperation) -> dict:
         "created_jalali": format_datetime_jalali(op.created_at),
         "actor_type": data.get("actor_type") if data.get("actor_type") in ("admin", "partner", "system") else None,
         "actor_id": data.get("actor_id") if isinstance(data.get("actor_id"), int) else None,
-        "charge": {"toman": _number(toman), "credit_gb": _number(charge.get("gb_from_credit")), "credit_days": _number(charge.get("days_from_credit")),
+        "charge": {"toman": _number(toman), "credit_gb": _number(charge.get("gb_from_credit", 0 if op.kind == "reset_traffic" else None)), "credit_days": _number(charge.get("days_from_credit", 0 if op.kind == "reset_traffic" else None)),
                    "need_gb": _number(charge.get("need_gb", data.get("used_gb"))), "need_days": _number(charge.get("need_days"))},
         "refund": {"gb": _number(data.get("gb_back")), "days": _number(data.get("days_back")),
                    "state": ("credited" if op.status == "completed" else "not_final") if op.kind in REFUNDS else None},
@@ -256,6 +258,14 @@ def timeline(db: Session, owner: int | None, subscription_id: int | None, limit:
     return {"items": [item for _, item in entries[:limit]]}
 
 
+def wallet_identity(viewer_role: str, viewer_id: int, target_partner_id: int, balance: int):
+    """Opaque, role/viewer/owner-bound display identity. No raw amount persists in browser."""
+    scope = f"{viewer_role}:{viewer_id}:partner:{target_partner_id}"
+    digest = lambda text: hmac.new(settings.secret_key.encode(), text.encode(), hashlib.sha256).hexdigest()
+    return {"account_key": digest(f"wallet-account:{scope}"),
+            "wallet_fingerprint": digest(f"wallet-balance:{scope}:{int(balance)}")}
+
+
 def home_summary(db: Session, owner: int | None):
     now = int(now_tehran().timestamp())
     horizon = end_of_day_ts(today_tehran() + timedelta(days=7))
@@ -277,45 +287,51 @@ def home_summary(db: Session, owner: int | None):
                        "partners": db.scalar(select(func.count()).select_from(Partner)) or 0})
     else:
         partner = db.get(Partner, owner)
-        account_key = hmac.new(settings.secret_key.encode(), f"wallet-account:partner:{owner}".encode(), hashlib.sha256).hexdigest()
-        fingerprint = hmac.new(settings.secret_key.encode(), f"wallet-balance:partner:{owner}:{partner.balance_toman}".encode(), hashlib.sha256).hexdigest()
+        identity = wallet_identity("partner", owner, partner.id, partner.balance_toman)
         credits = db.execute(select(PartnerProductCredit, Product.name).join(Product, Product.id == PartnerProductCredit.product_id).where(PartnerProductCredit.partner_id == owner).order_by(Product.name)).all()
-        result.update({"username": partner.username, "display_name": getattr(partner, "display_name", None), "sales_suspended": bool(getattr(partner, "sales_suspended", False)),
-                       "balance_toman": int(partner.balance_toman), "account_key": account_key, "wallet_fingerprint": fingerprint,
+        policy_rows = db.execute(select(Product, PartnerProductPolicy).outerjoin(PartnerProductPolicy, and_(PartnerProductPolicy.product_id == Product.id, PartnerProductPolicy.partner_id == owner)).options(joinedload(Product.panel))).all()
+        buyable_product_count = sum(1 for product, relation in policy_rows if EffectivePolicy(product, partner, relation).can_create)
+        result.update({"buyable_product_count": buyable_product_count, "username": partner.username, "display_name": getattr(partner, "display_name", None), "sales_suspended": bool(getattr(partner, "sales_suspended", False)),
+                       "balance_toman": int(partner.balance_toman), **identity,
                        "credits": [{"id": row.product_id, "name": name, "credit_gb": _number(row.credit_gb), "credit_days": row.credit_days} for row, name in credits]})
     return result
 
 
-def _notification_events(owner: int | None):
+def _notification_events(owner: int | None, role: str, user_id: int):
     """Virtual event stream with stable source IDs: one per important status.
 
-    Only recent 90 days are surfaced, using the persisted order registration
-    timestamp for operations, and journal timestamp for admin adjustments.
+    Financial operations are included upon completed status; failures or
+    unresolved issues are included when significant for the owning account.
+    Use the persisted order registration time for operations, and journal time
+    for adjustments; no invented settlement timestamp or historical event copy.
     No live panel requests or background polling are involved.
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(days=90)
     operation = select((literal("op:") + cast(PanelOperation.id, String) + literal(":") + PanelOperation.status).label("event_key"),
         literal("operation").label("source"), PanelOperation.id.label("source_id"), PanelOperation.kind.label("kind"),
         PanelOperation.status.label("status"), PanelOperation.created_at.label("created_at"))
-    operation = operation.where(*_op_filters(owner), PanelOperation.status.in_(NOTIFY_STATUSES), PanelOperation.created_at >= cutoff)
+    operation = operation.where(*_op_filters(owner), PanelOperation.status.in_(NOTIFY_STATUSES), or_(PanelOperation.status != "completed", PanelOperation.kind.in_((*PURCHASES, *REFUNDS, "partner_ban", "ban", "unban"))))
     adjusted = select((literal("ledger:") + cast(WalletLedger.id, String)).label("event_key"), literal("ledger").label("source"), WalletLedger.id.label("source_id"),
         WalletLedger.reason.label("kind"), literal("recorded").label("status"), WalletLedger.created_at.label("created_at"))
-    adjusted = adjusted.where(*_ledger_filters(owner), WalletLedger.reason == "admin_adjust", WalletLedger.created_at >= cutoff)
-    return union_all(operation, adjusted).subquery()
+    adjusted = adjusted.where(*_ledger_filters(owner), WalletLedger.reason == "admin_adjust")
+    account = select((literal("account:") + cast(AccountNoticeEvent.id, String)).label("event_key"), literal("account").label("source"), AccountNoticeEvent.id.label("source_id"),
+        AccountNoticeEvent.kind.label("kind"), literal("recorded").label("status"), AccountNoticeEvent.created_at.label("created_at"))
+    account = account.where(AccountNoticeEvent.role == role, AccountNoticeEvent.owner_id == user_id)
+    return union_all(operation, adjusted, account).subquery()
 
 
-def notifications(db: Session, role: str, user_id: int, limit: int = 50):
-    events = _notification_events(user_id if role == "partner" else None)
+def notifications(db: Session, role: str, user_id: int, limit: int = 50, offset: int = 0):
+    events = _notification_events(user_id if role == "partner" else None, role, user_id)
     join = and_(NotificationRead.role == role, NotificationRead.owner_id == user_id, NotificationRead.event_key == events.c.event_key)
     base = events.outerjoin(NotificationRead, join)
     unread = db.scalar(select(func.count()).select_from(base).where(NotificationRead.event_key.is_(None))) or 0
-    rows = db.execute(select(events, NotificationRead.read_at).select_from(base).order_by(events.c.created_at.desc(), events.c.event_key.desc()).limit(limit)).all()
-    return {"unread": int(unread), "items": [{"id": row.event_key, "source": row.source, "source_id": row.source_id,
+    total = db.scalar(select(func.count()).select_from(events)) or 0
+    rows = db.execute(select(events, NotificationRead.read_at).select_from(base).order_by(events.c.created_at.desc(), events.c.event_key.desc()).limit(limit).offset(offset)).all()
+    return {"total": int(total), "unread": int(unread), "items": [{"id": row.event_key, "source": row.source, "source_id": row.source_id,
         "kind": row.kind, "status": row.status, "read": row.read_at is not None, "created_jalali": format_datetime_jalali(row.created_at)} for row in rows]}
 
 
 def mark_notification(db: Session, role: str, user_id: int, event_key: str):
-    events = _notification_events(user_id if role == "partner" else None)
+    events = _notification_events(user_id if role == "partner" else None, role, user_id)
     if db.scalar(select(events.c.event_key).where(events.c.event_key == event_key)) is None:
         raise AppError("اعلان یافت نشد.", 404)
     if db.get(NotificationRead, (role, user_id, event_key)) is None:

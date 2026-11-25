@@ -1916,7 +1916,10 @@ def list_operations(db: Session, status: str | None = None, limit: int = 50) -> 
     allowed = {"pending", "attention", "failed", "completed", "closed"}
     if status is not None and status not in allowed:
         raise AppError("وضعیت نامعتبر است")
-    query = select(PanelOperation).order_by(PanelOperation.id.desc()).limit(min(max(int(limit), 1), 100))
+    # Completed nonfinancial events feed subscription timelines, not the
+    # financial recovery screen. They are never pending/replayable intents.
+    query = select(PanelOperation).where(PanelOperation.kind.notin_(("ban", "unban", "reset_link"))) \
+        .order_by(PanelOperation.id.desc()).limit(min(max(int(limit), 1), 100))
     if status is not None:
         query = query.where(PanelOperation.status == status)
     return [operation_view(row) for row in db.scalars(query).all()]

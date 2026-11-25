@@ -1,7 +1,7 @@
 /* Public assets only. Never cache API responses, navigation/RSC or authenticated data. */
 const CACHE = "pc-public-v1";
 const FALLBACK = "/offline.html";
-const PUBLIC = [FALLBACK, "/icons/partnerconsole-192.png", "/icons/partnerconsole-512.png"];
+const PUBLIC = [FALLBACK, "/icons/partnerconsole-192.png", "/icons/partnerconsole-512.png", "/fonts/vazirmatn/vazirmatn-arabic-400.woff2", "/fonts/vazirmatn/vazirmatn-latin-400.woff2"];
 function isPublicAsset(url) {
   // Next's build-generated JS/CSS are immutable and contain no account response data.
   return /^\/_next\/static\//.test(url.pathname) || /^\/fonts\/vazirmatn\/[^/]+\.woff2$/.test(url.pathname) || PUBLIC.includes(url.pathname) || ["/manifest.webmanifest", "/manifest-admin.webmanifest"].includes(url.pathname);
@@ -18,7 +18,7 @@ self.addEventListener("fetch", event => {
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request, { cache: "no-store" }).catch(async () => (await caches.match(FALLBACK)) || Response.error()));
+    event.respondWith(fetch(request, { cache: "no-store" }).catch(async () => (await (await caches.open(CACHE)).match(FALLBACK)) || Response.error()));
     return;
   }
   if (!isPublicAsset(url) || request.headers.has("authorization") || request.headers.has("rsc")) return;

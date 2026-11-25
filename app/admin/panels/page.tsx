@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
 import { formatDate, formatInt } from "@/lib/format";
 import { ActionLink, PageHead, ResponsiveTable } from "@/components/Design";
 import { Icon } from "@/components/Icons";
-import { Badge, Banner, Button, Field, inputClass } from "@/components/ui";
+import { Skeleton, Badge, Banner, Button, Field, inputClass } from "@/components/ui";
 
 type Panel = { id:number; name:string; base_url:string; secure_path:string; admin_email:string; status:string; last_ok_jalali:string|null };
 const root="/admin/panels";
@@ -124,6 +124,6 @@ export default function PanelsPage() {
         const edit=<ActionLink href={`${root}/${item.id}/edit`} secondary>ویرایش</ActionLink>;
         const check=<Button tone="ghost" disabled={Boolean(pending)} onClick={()=>test(item.id)}>تست اتصال</Button>;
         return {id:item.id,cells:[item.name,<bdi dir="ltr" className="break-all">{item.base_url}</bdi>,badge,formatDate(item.last_ok_jalali),<div className="flex flex-wrap gap-1">{check}{edit}</div>],title:item.name,summary:<><bdi dir="ltr">{item.base_url}</bdi><p>آخرین تست: {formatDate(item.last_ok_jalali)}</p>{check}</>,aside:badge,action:edit};
-      })}/> : !error && <p className="pc-card pc-quiet" role="status">در حال بارگیری پنل‌ها…</p>}
+      })}/> : !error && <Skeleton label="در حال بارگیری پنل‌ها…"/>}
   </div>;
 }

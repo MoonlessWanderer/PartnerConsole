@@ -30,7 +30,7 @@ import {
   shownError,
   statusTone,
 } from "@/lib/attention";
-import { Badge, Banner, Button, Field, inputClass } from "@/components/ui";
+import { Skeleton, Badge, Banner, Button, Field, inputClass } from "@/components/ui";
 import { ActionLink, Facts, PageHead, ResponsiveTable } from "@/components/Design";
 
 const FILTERS: { value: OperationStatus | ""; label: string }[] = [
@@ -211,7 +211,7 @@ export default function AdminOperations() {
     {error && <Banner>{error}</Banner>}
     {notice && <Banner tone="ok">{notice}</Banner>}
     <DraftLeaveWarning dirty={resolving && !submitting && Boolean(form.decision || form.note.trim() || form.checkedPanel)}/>
-    {!current ? !error&&<p role="status" className="pc-card">در حال بارگیری عملیات…</p> : confirmation ? (
+    {!current ? !error&&<Skeleton label="در حال بارگیری عملیات…"/> : confirmation ? (
       <section className="pc-card pc-form-card mx-auto max-w-2xl">
         <h2 className="pc-section-title">{decisionLabel(current, form.decision as Decision)}</h2>
         <Banner tone="warn">{chosen.warning}</Banner>

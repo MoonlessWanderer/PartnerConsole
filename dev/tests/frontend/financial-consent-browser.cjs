@@ -471,7 +471,7 @@ async function run() {
   const { product } = ok(await admin("products", productInput));
   async function account(username, loginForReads = true) {
     const item = ok(await admin("partners", { username, password }));
-    await adjust(item.id, { asset: "toman", amount: 100000 });
+    ok(await admin("partners/" + item.id + "/adjust", { asset: "toman", amount: 100000 }));
     if (loginForReads) item.token = ok(await partner(null, "auth/login", { username, password })).access_token;
     return item;
   }
@@ -500,7 +500,7 @@ async function run() {
     async function checkReprice() {
       const owner = await account("fixture_partner_reprice", false);
       for (const [asset, amount] of [["gb", 7], ["days", 37]]) {
-        await adjust(owner.id, { asset, amount, product_id: product.id });
+        ok(await admin("partners/" + owner.id + "/adjust", { asset, amount, product_id: product.id }));
       }
       // Request interception disables the browser HTTP cache in Playwright.
       const profile = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -519,7 +519,7 @@ async function run() {
     async function checkDoubleClick() {
       const owner = await account("fixture_partner_doubleclick", false);
       for (const [asset, amount] of [["gb", 1], ["days", 5]]) {
-        await adjust(owner.id, { asset, amount, product_id: product.id });
+        ok(await admin("partners/" + owner.id + "/adjust", { asset, amount, product_id: product.id }));
       }
       const profile = await context();
       try {

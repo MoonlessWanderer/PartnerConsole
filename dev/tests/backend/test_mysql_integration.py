@@ -76,7 +76,7 @@ def mysql_engine():
             assert db.get(Partner, pid).balance_toman == 3_000_000_000
             assert db.scalar(select(PartnerProductCredit.credit_gb).where(
                 PartnerProductCredit.product_id == product_id)) == Decimal('1.234567')
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0008_notifications'
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0009_account_notices'
         yield engine
     finally:
         engine.dispose()

@@ -8,7 +8,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { JalaliDateField } from "@/components/JalaliDateField";
 import { PurchaseWalletBreakdown } from "@/components/PurchaseWalletBreakdown";
 import { FinancialValue, usePreferences } from "@/components/Preferences";
-import { Banner } from "@/components/ui";
+import { Skeleton, Banner } from "@/components/ui";
 import styles from "@/components/SubscriptionPurchase.module.css";
 import { api, ApiError, sessionToken } from "@/lib/api";
 import { formatDate, formatDays, formatGb, formatToman } from "@/lib/format";
@@ -22,7 +22,7 @@ const validUsername = new RegExp(`^${usernamePattern}$`);
 const initialTrafficGb = "10";
 
 export default function NewSubscriptionPage() {
-  return <Suspense fallback={<p role="status" className="pc-card">در حال بارگیری…</p>}><NewSubscriptionForm/></Suspense>;
+  return <Suspense fallback={<Skeleton/>}><NewSubscriptionForm/></Suspense>;
 }
 function NewSubscriptionForm() {
   const router = useRouter();
@@ -149,7 +149,7 @@ function NewSubscriptionForm() {
       <form className={styles.layout} data-review={reviewOpen} onSubmit={submit}>
         <section className={styles.card+" pc-purchase-fields"} aria-labelledby="purchase-fields" hidden={reviewOpen}>
           <h2 id="purchase-fields">مشخصات اشتراک</h2>
-          {products === null && !error && <p className={styles.empty} role="status">در حال بارگیری محصولات…</p>}
+          {products === null && !error && <Skeleton label="در حال بارگیری محصولات…" lines={2}/>}
           {products?.length === 0 && <p className={styles.empty}>محصول فعالی برای ساخت اشتراک وجود ندارد.</p>}
           <fieldset className={styles.fieldset} disabled={inputsLocked || !products?.length}>
             <div className={styles.field}>

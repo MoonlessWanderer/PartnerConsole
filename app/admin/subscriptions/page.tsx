@@ -7,7 +7,7 @@ import { SubscriptionFilters, subscriptionQuery } from "@/components/Subscriptio
 import { api } from "@/lib/api";
 import { STATUS_LABEL, formatDate, formatDays, formatGb, formatInt } from "@/lib/format";
 import type { SubscriptionRow } from "@/lib/types";
-import { Badge, Banner, Button, inputClass } from "@/components/ui";
+import { Skeleton, Badge, Banner, Button, inputClass } from "@/components/ui";
 import { ActionLink, Facts, PageHead, ResponsiveTable } from "@/components/Design";
 import { Icon, IconTile } from "@/components/Icons";
 import { Modal } from "@/components/Modal";
@@ -53,7 +53,7 @@ function Index() {
     </form>
     <div className="pc-card"><SubscriptionFilters role="admin" query={listQuery} onChange={setFilter}/></div>
     {total!=null&&<p role="status" className="pc-quiet">{formatInt(total)} اشتراک</p>}
-    {error ? <Banner>{error}</Banner> : !items ? <p role="status" className="pc-card">در حال بارگیری…</p> :
+    {error ? <Banner>{error}</Banner> : !items ? <Skeleton/> :
       <ResponsiveTable label="اشتراک‌ها" icon="layers" columns={["نام کاربری","همکار","محصول","مصرف / سقف حجم","انقضا","مانده روز","وضعیت","جزئیات"]}
         empty={query?"اشتراکی با این نام کاربری پیدا نشد.":"اشتراکی نیست."} rows={items.map(row=>{
           const name=<bdi dir="ltr">{row.username}</bdi>;
@@ -113,13 +113,13 @@ function Detail({ id }: { id:string }) {
     catch(err){setError(err instanceof Error?err.message:"ذخیره ناموفق بود");}finally{inFlight.current=false;setPending(false);}
   }
   const action=row?.banned?"رفع مسدودیت":"مسدود کردن اشتراک";
-  const warning=row?.banned?"مسدودی این اشتراک برداشته می‌شود.":"با مسدود کردن، زمان اشتراک همچنان می‌گذرد.";
+  const warning=row?.banned?(row.blocked_by_partner_ban?"این اشتراک به‌صورت استثنایی آزاد می‌شود؛ حساب همکار همچنان مسدود خواهد بود.":"مسدودی این اشتراک برداشته می‌شود."):"با مسدود کردن، زمان اشتراک همچنان می‌گذرد.";
   const cap=Number(row?.traffic_cap_gb),used=row?.used_gb==null?null:Number(row.used_gb);
   return <div className="space-y-4">
     <PageHead title="جزئیات اشتراک" back={{href:back,label:fromPartner?"همکار":"اشتراک‌ها"}}/>
     {error&&!confirm&&<Banner>{error}</Banner>}
     {note&&<Banner tone="ok">{note}</Banner>}
-    {!row ? !error&&<p role="status" className="pc-card">در حال بارگیری…</p> : <>
+    {!row ? !error&&<Skeleton/> : <>
       <div className="pc-identity"><IconTile name="layers"/><div><bdi dir="ltr" className="break-all font-bold">{row.username}</bdi><Button tone="ghost" onClick={()=>copy(row.username)} aria-label="کپی نام کاربری">{copied===row.username?"کپی شد":"کپی"}</Button><p className="pc-quiet">{row.product_name}</p></div><div className="ms-auto">{badge(row)}</div></div>
       <div className="pc-grid-two">
         <section className="pc-card"><h2 className="pc-section-title">مشخصات اشتراک</h2><Facts rows={[
@@ -139,7 +139,7 @@ function Detail({ id }: { id:string }) {
       <section className="pc-card space-y-3">
         <h2 className="pc-section-title">دسترسی اشتراک</h2>
         <Facts rows={[["وضعیت",badge(row)]]}/>
-        <Button tone={row.banned?"primary":"danger"} disabled={row.blocked_by_partner_ban} onClick={()=>setConfirm(true)}>{action}</Button>
+        <Button tone={row.banned?"primary":"danger"} onClick={()=>setConfirm(true)}>{action}</Button>
       </section>
       <section className="pc-card space-y-3"><h2 className="pc-section-title">یادداشت مشتری</h2>{editNote?<><textarea className={inputClass+" w-full"} rows={3} maxLength={2000} value={customerNote} onChange={e=>setCustomerNote(e.target.value)} disabled={pending}/><Button disabled={pending} onClick={saveCustomerNote}>ذخیره یادداشت</Button><Button tone="ghost" disabled={pending} onClick={()=>{setCustomerNote(row.note||"");setEditNote(false);}}>انصراف</Button></>:<><p>{row.note||"یادداشتی ثبت نشده است."}</p><Button tone="ghost" onClick={()=>setEditNote(true)}>ویرایش یادداشت</Button></>}</section>
       <ActivityTimeline scope="admin" subscriptionId={row.id}/>
@@ -154,5 +154,5 @@ function Detail({ id }: { id:string }) {
 
 export default function AdminSubscriptions() {
   const {id}=useParams<{id?:string}>();
-  return <Suspense fallback={<p role="status">در حال بارگیری…</p>}>{id?<Detail key={id} id={id}/>:<Index/>}</Suspense>;
+  return <Suspense fallback={<Skeleton/>}>{id?<Detail key={id} id={id}/>:<Index/>}</Suspense>;
 }
