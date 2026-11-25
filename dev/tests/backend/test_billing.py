@@ -1680,6 +1680,7 @@ def test_http_error_with_unreadable_panel_does_not_refund(db, sim):
     class Unreadable:
         def __init__(self, inner):
             self.inner = inner
+            self.reads = 0
 
         def update_user(self, _payload):
             raise V2BoardError("ذخیره نشد")
@@ -1691,6 +1692,11 @@ def test_http_error_with_unreadable_panel_does_not_refund(db, sim):
             raise V2BoardError("خطای پنل (500)")
 
         def get_user_info(self, _user_id):
+            # The new volume-policy contract performs a valid pre-debit read.
+            # Fail subsequent reads to retain this recovery-boundary test.
+            self.reads += 1
+            if self.reads == 1:
+                return self.inner.get_user_info(_user_id)
             raise V2BoardError("خطای پنل (500)")
 
         def __getattr__(self, name):

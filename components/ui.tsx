@@ -90,3 +90,17 @@ export function Badge({ children, tone = "slate" }: { children: ReactNode; tone?
   };
   return <span className={`pc-badge ${tones[tone]}`}>{children}</span>;
 }
+
+
+export function Skeleton({ label = "در حال بارگیری…", lines = 4 }: { label?: string; lines?: number }) {
+  return <section className="pc-card pc-skeleton" role="status" aria-busy="true" aria-label={label}>
+    <span className="sr-only">{label}</span>
+    {Array.from({ length: lines }, (_, index) => <div aria-hidden="true" className="pc-skeleton-line" key={index} style={{ width: index === 0 ? "38%" : ["86%", "74%", "95%"][index % 3] }} />)}
+  </section>;
+}
+export function EmptyState({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
+  return <section className="pc-card pc-empty" role="status">
+    <svg width="86" height="72" viewBox="0 0 86 72" fill="none" aria-hidden="true"><rect x="19" y="10" width="49" height="53" rx="11" fill="var(--pc-icon-tint)" stroke="var(--pc-control-border)"/><path d="M31 26h25M31 35h18M31 44h25" stroke="var(--pc-brand)" strokeWidth="2" strokeLinecap="round" opacity=".65"/><circle cx="64" cy="55" r="12" fill="var(--pc-surface)" stroke="var(--pc-brand)"/><path d="M60 55h8" stroke="var(--pc-brand)" strokeWidth="2" strokeLinecap="round"/><path d="M7 22v9m-4-4h9m66 5v8m-4-4h8" stroke="var(--pc-brand)" strokeLinecap="round" opacity=".4"/></svg>
+    <h3>{title}</h3>{description && <p className="pc-quiet">{description}</p>}{action}
+  </section>;
+}

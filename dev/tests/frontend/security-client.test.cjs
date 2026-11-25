@@ -38,7 +38,9 @@ function fixture(fetch, timers = { setTimeout, clearTimeout }) {
     if (states[slot] === undefined) states[slot] = initial;
     return [states[slot], (value) => { states[slot] = typeof value === "function" ? value(states[slot]) : value; }];
   } };
-  modules["@/components/ui"] = { Banner: "Banner", Button: "Button" };
+  modules["@/components/ui"] = { Banner: "Banner", Button: "Button", Skeleton: "Skeleton" };
+  modules["@/components/Preferences"] = { usePreferences: () => ({ collapsed: false, setCollapsed() {} }), PrivacyToggle: "PrivacyToggle", ThemeSelector: "ThemeSelector" };
+  modules["@/components/Notifications"] = { NotificationCenter: "NotificationCenter" };
   modules["@/components/Icons"] = { BrandMark: "BrandMark", Icon: "Icon" };
   const { AppShell } = compile("components/Shell.tsx");
   function render() {
@@ -163,19 +165,38 @@ test("deadline includes response body and makes logout retryable without clearin
 function mountPartnerPage(f, pathname) {
   const pendingEffects = [];
   f.modules["next/navigation"] = { usePathname: () => pathname, useParams: () => ({ id: pathname.split("/")[3] }),
-    useRouter: () => ({ push() {} }) };
-  f.modules["@/lib/format"] = { formatToman: String, formatAmount: (_asset, value) => String(value) };
+    useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push() {} }) };
+  f.modules["@/lib/format"] = { formatToman: String, formatDays: String, faDigits: String, formatAmount: (_asset, value) => String(value) };
+  f.modules["@/lib/management"] = f.compile("lib/management.ts");
   f.modules["@/components/Design"] = Object.fromEntries(
-    ["ActionLink", "Facts", "NavRow", "PageHead", "ResponsiveTable", "Wallet"].map(name => [name, name]));
+    ["ActionLink", "Facts", "PageHead", "ResponsiveTable", "Wallet"].map(name => [name, name]));
+  f.modules["@/components/Management"] = Object.fromEntries(
+    ["ManagementLoading", "Money", "Pagination", "PartnerBadge", "PrivacyGate", "ProductBadge", "RelationEditor"].map(name => [name, name]));
+  f.modules["@/components/Preferences"] = { FinancialValue: "FinancialValue", FluidTabs: "FluidTabs", usePreferences: () => ({ privacy: false }) };
+  f.modules["@/components/PartnerSecurity"] = { PartnerSecurity: "PartnerSecurity" };
+  f.modules["@/components/LedgerTable"] = { default: "LedgerPage" };
   Object.assign(f.modules["@/components/ui"], { Field: "Field", Badge: "Badge" });
   f.modules["@/components/Modal"] = { Modal: "Modal" };
   f.modules["react"].useEffect = effect => pendingEffects.push(effect);
+  const originalState = f.modules["react"].useState;
+  // React resolves lazy state initializers exactly once.
+  f.modules["react"].useState = initial => originalState(typeof initial === "function" ? initial() : initial);
   const PartnersPage = f.compile("app/admin/partners/page.tsx").default;
+  const route = PartnersPage().props.children;
+  let adjustment = null;
   return {
-    render() { f.resetRender(); return PartnersPage(); },
+    render() {
+      f.resetRender();
+      return adjustment ? adjustment.type(adjustment.props) : route.type(route.props);
+    },
     async load() {
       pendingEffects.splice(0).forEach(effect => effect());
       await new Promise(resolve => setImmediate(resolve));
+    },
+    mountAdjustment() {
+      adjustment = this.render();
+      assert.equal(typeof adjustment.type, "function");
+      f.states.splice(0);
     },
   };
 }
@@ -195,11 +216,17 @@ test("admin balance lookup reports a network failure in the page banner", async 
 
 test("wallet adjustment submits once and retains the partner identity from a partial API response", async () => {
   let requests = 0;
+  let quoteRequests = 0;
   let finish;
   const f = fixture(async (url, options) => {
+    if (url.endsWith("/adjust/quote")) {
+      quoteRequests++;
+      assert.deepEqual(JSON.parse(options.body), { asset: "toman", amount: "4", product_id: null });
+      return { ok: true, json: async () => ({ asset: "toman", product_id: null, before: "10", amount: "4", after: "14", consent_token: "synthetic-consent" }) };
+    }
     if (url.endsWith("/adjust")) {
       requests++;
-      assert.deepEqual(JSON.parse(options.body), { asset: "toman", amount: "4", product_id: null });
+      assert.deepEqual(JSON.parse(options.body), { asset: "toman", amount: "4", product_id: null, consent_token: "synthetic-consent" });
       return new Promise((resolve) => { finish = resolve; });
     }
     return { ok: true, json: async () => ({ id: 7, username: "shop7", balance_toman: 10, banned: true, credits: [] }) };
@@ -208,12 +235,14 @@ test("wallet adjustment submits once and retains the partner identity from a par
   const page = mountPartnerPage(f, "/admin/partners/7/wallet");
   page.render();
   await page.load();
+  page.mountAdjustment();
   const [amount] = f.nodes(page.render(), (n) => n.type === "input" && n.props.required);
   amount.props.onChange({ target: { value: "4" } });
   const [form] = f.nodes(page.render(), (n) => n.type === "form");
-  form.props.onSubmit({ preventDefault() {} });
+  await form.props.onSubmit({ preventDefault() {} });
+  assert.equal(quoteRequests, 1, "review must be based on a server quote");
   assert.equal(requests, 0, "opening the review must not change the wallet");
-  const [confirm] = f.nodes(page.render(), (n) => n.type === "Button" && n.props.children === "تأیید و اعمال تعدیل");
+  const [confirm] = f.nodes(page.render(), (n) => n.type === "Button" && n.props.children === "تأیید و ثبت تعدیل");
   const first = confirm.props.onClick();
   await confirm.props.onClick();
   assert.equal(requests, 1);

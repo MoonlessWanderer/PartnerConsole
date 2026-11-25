@@ -456,7 +456,14 @@ async function run() {
   const adminToken = ok(await request(api, "/api/admin/auth/login", {
     username: process.env.ADMIN_USERNAME, password: process.env.ADMIN_PASSWORD,
   })).access_token;
-  const admin = (route, body, method) => request(api, "/api/admin/" + route, body, adminToken, method);
+  const admin = async (route, body, method) => {
+    if (route.endsWith("/adjust")) {
+      const quote = ok(await request(api, "/api/admin/" + route + "/quote", body, adminToken));
+      assert.ok(quote.consent_token);
+      body = { ...body, consent_token: quote.consent_token };
+    }
+    return request(api, "/api/admin/" + route, body, adminToken, method);
+  };
   const panel = ok(await admin("panels", {
     name: "Fixture panel", base_url: lab, secure_path: "labsecure", admin_email: "admin@panel.test", admin_password: "secret",
   }));
@@ -464,7 +471,7 @@ async function run() {
   const { product } = ok(await admin("products", productInput));
   async function account(username, loginForReads = true) {
     const item = ok(await admin("partners", { username, password }));
-    ok(await admin("partners/" + item.id + "/adjust", { asset: "toman", amount: 100000 }));
+    await adjust(item.id, { asset: "toman", amount: 100000 });
     if (loginForReads) item.token = ok(await partner(null, "auth/login", { username, password })).access_token;
     return item;
   }
@@ -493,7 +500,7 @@ async function run() {
     async function checkReprice() {
       const owner = await account("fixture_partner_reprice", false);
       for (const [asset, amount] of [["gb", 7], ["days", 37]]) {
-        ok(await admin("partners/" + owner.id + "/adjust", { asset, amount, product_id: product.id }));
+        await adjust(owner.id, { asset, amount, product_id: product.id });
       }
       // Request interception disables the browser HTTP cache in Playwright.
       const profile = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -512,7 +519,7 @@ async function run() {
     async function checkDoubleClick() {
       const owner = await account("fixture_partner_doubleclick", false);
       for (const [asset, amount] of [["gb", 1], ["days", 5]]) {
-        ok(await admin("partners/" + owner.id + "/adjust", { asset, amount, product_id: product.id }));
+        await adjust(owner.id, { asset, amount, product_id: product.id });
       }
       const profile = await context();
       try {

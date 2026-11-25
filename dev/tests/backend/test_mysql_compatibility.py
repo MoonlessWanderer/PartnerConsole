@@ -34,6 +34,10 @@ class SQLRecorder:
         self.sql.append(str(stmt.compile(dialect=mysql.dialect())))
         return SimpleNamespace(rowcount=self.rowcount)
 
+    def scalar(self, stmt):
+        self.sql.append(str(stmt.compile(dialect=mysql.dialect())))
+        return None
+
     def commit(self):
         self.commits += 1
 
@@ -68,8 +72,10 @@ def test_mysql_revocation_uses_noop_upsert(monkeypatch):
     monkeypatch.setattr(settings, 'secret_key', 'synthetic-test-signing-key-with-enough-entropy')
     db = SQLRecorder()
     revoke_token(create_token('partner', 12, 'synthetic'), 'partner', db)
-    assert 'ON DUPLICATE KEY UPDATE' in db.sql[0]
-    assert 'IGNORE' not in db.sql[0] and 'RETURNING' not in db.sql[0]
+    assert 'FROM partners' in db.sql[0] and 'FOR UPDATE' in db.sql[0]
+    assert 'UPDATE account_sessions' in db.sql[1] and 'revoked_at' in db.sql[1]
+    assert 'ON DUPLICATE KEY UPDATE' in db.sql[2]
+    assert 'IGNORE' not in db.sql[2] and 'RETURNING' not in db.sql[2]
     assert db.commits == 1
 
 
@@ -175,7 +181,7 @@ def test_full_sqlite_chain_matches_metadata_and_preserves_decimal_and_persian(tm
             assert db.get(Partner, partner.id).balance_toman == 3_000_000_000
             db.expire_all()
             assert product.name == 'آزمایش فارسی\u200c 🙂'
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0005_security_state'
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0008_notifications'
             assert product.price_per_gb == 1000
             assert db.scalar(select(PartnerProductCredit.credit_gb)) == Decimal("1.234567")
     finally:

@@ -2,7 +2,8 @@ import re
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.deps import current_admin
 from app.core.crypto import encrypt_secret
@@ -10,16 +11,13 @@ from app.core.deps import get_db
 from app.core.errors import AppError, public_error
 from app.core.search import contains_text
 from app.core.security import (
-    check_password,
-    clear_login_failures,
-    create_token,
-    ensure_login_allowed,
+    authenticate_account,
     hash_password,
-    login_key,
     revoke_token,
 )
 from app.core.timeutil import utcnow
-from app.models import AdminUser, Panel, Partner, PartnerProductCredit, Product, Subscription, WalletLedger
+from app.models import (AdminUser, OrderPreset, Panel, Partner, PartnerProductCredit, PartnerProductPolicy,
+                        Product, Subscription, WalletLedger)
 from app.schemas.dto import (
     AdjustIn,
     LoginIn,
@@ -27,8 +25,12 @@ from app.schemas.dto import (
     PanelIn,
     PanelUpdate,
     PartnerIn,
+    PartnerUpdate,
     ProductIn,
+    ProductPartnerUpdate,
     ProductUpdate,
+    OrderPresetIn,
+    OrderPresetUpdate,
     ResolveOperationIn,
 )
 from app.services.panels import (
@@ -39,7 +41,10 @@ from app.services.panels import (
     plan_warnings,
 )
 from app.services.billing import dec_str
-from app.services.present import present_ledger, present_panel, present_product, present_subscription
+from app.services.present import present_ledger, present_panel, present_preset, present_product, present_subscription
+from app.services.product_edit import conflict, nonblank, update_product_fields
+from app.services.product_policy import (EffectivePolicy, LIMIT_FIELDS, lock_product, relation_view, resolve_policy,
+                                         row_lock, validate_limits)
 from app.services.present import present_live
 from app.services.subscriptions import (
     Actor,
@@ -59,19 +64,11 @@ def _admin_actor(admin: AdminUser) -> Actor:
 
 @router.post("/auth/login")
 def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
-    key = login_key(request.client.host if request.client else "-", body.username, "admin")
-    ensure_login_allowed(key, db)
-    admin = db.scalar(select(AdminUser).where(AdminUser.username == body.username.strip()))
-    if admin is not None:
-        db.expunge(admin)
-    db.commit()  # release SQLite before the expensive password hash
-    if not check_password(body.password, admin.password_hash if admin else None):
-        raise AppError("نام کاربری یا رمز نادرست است", 401)
-    if admin is None:
-        raise AppError("نام کاربری یا رمز نادرست است", 401)
-    clear_login_failures(key, db)
+    admin, token = authenticate_account(db, "admin", body.username, body.password,
+                                        request.client.host if request.client else "-",
+                                        request.headers.get("user-agent", ""))
     return {
-        "access_token": create_token("admin", admin.id, admin.username),
+        "access_token": token,
         "token_type": "bearer",
         "username": admin.username,
         "role": "admin",
@@ -203,7 +200,7 @@ def panel_plans(panel_id: int, db: Session = Depends(get_db), _: AdminUser = Dep
 @router.get("/products")
 def list_products(db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
     rows = (
-        db.execute(select(Product).options(joinedload(Product.panel)).order_by(Product.id.desc()))
+        db.execute(select(Product).options(joinedload(Product.panel), selectinload(Product.presets)).order_by(Product.id.desc()))
         .unique()
         .scalars()
         .all()
@@ -217,6 +214,8 @@ def create_product(body: ProductIn, db: Session = Depends(get_db), _: AdminUser 
     if panel is None:
         raise AppError("پنل پیدا نشد", 404)
     domain = normalize_domain(body.email_domain)
+    name = nonblank(body.name, "نام محصول")
+    validate_limits(**{field: getattr(body, field) for field in LIMIT_FIELDS})
     exists = db.scalar(
         select(Product.id).where(Product.panel_id == panel.id, Product.plan_id == body.plan_id)
     )
@@ -232,56 +231,128 @@ def create_product(body: ProductIn, db: Session = Depends(get_db), _: AdminUser 
         raise AppError(exc.message, exc.status_code) from exc
     panel.status = "active"
     panel.last_ok_at = utcnow()
-    product = Product(
-        panel_id=panel.id,
-        plan_id=body.plan_id,
-        name=body.name.strip(),
-        email_domain=domain,
-        price_per_gb=body.price_per_gb,
-        price_per_day=body.price_per_day,
-        active=body.active,
-    )
+    product = Product(**{**body.model_dump(), "panel_id": panel.id, "name": name, "email_domain": domain})
     db.add(product)
-    db.flush()
-    db.refresh(product)
-    return {"product": present_product(product), "warnings": plan_warnings(plan, domain)}
+    try:
+        db.flush()
+        result = {"product": present_product(product), "warnings": plan_warnings(plan, domain)}
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise AppError("این پلن قبلاً روی همین پنل به محصول وصل شده", 409) from exc
+    return result
 
 
-@router.put("/products/{product_id}")
+@router.get("/products/{product_id}")
+def get_product(product_id: int, db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+    product = db.get(Product, product_id)
+    if product is None:
+        raise AppError("محصول پیدا نشد", 404)
+    return present_product(product)
+
+
+@router.patch("/products/{product_id}")
+@router.put("/products/{product_id}")  # Legacy path, same mandatory version and scoped edits.
 def update_product(
     product_id: int,
     body: ProductUpdate,
     db: Session = Depends(get_db),
     _: AdminUser = Depends(current_admin),
 ):
-    product = db.scalar(
-        select(Product).where(Product.id == product_id).options(joinedload(Product.panel))
+    product, warnings = update_product_fields(
+        db, product_id, body.version, body.model_dump(exclude_unset=True, exclude={"version"}), client_for_panel,
     )
+    result = {"product": present_product(product), "warnings": warnings}
+    db.commit()
+    return result
+
+
+@router.get("/products/{product_id}/partners")
+def product_partners(product_id: int, db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+    product = db.get(Product, product_id)
     if product is None:
         raise AppError("محصول پیدا نشد", 404)
-    product.name = body.name.strip()
-    domain = normalize_domain(body.email_domain)
-    domain_changed = domain != product.email_domain
-    product.email_domain = domain
-    product.price_per_gb = body.price_per_gb
-    product.price_per_day = body.price_per_day
-    product.active = body.active
-    product.updated_at = utcnow()
-    warnings: list[str] = []
-    if domain_changed:
-        existing = db.scalar(
-            select(func.count()).select_from(Subscription).where(Subscription.product_id == product.id)
-        )
-        if existing:
-            warnings.append("دامنه اشتراک‌های قبلی ثابت می‌ماند. دامنه جدید فقط برای ساخت اشتراک بعدی است.")
-    if product.panel.status != "disabled":
-        try:
-            with client_for_panel(product.panel) as gateway:
-                plan = gateway.get_plan(product.plan_id)
-            warnings = plan_warnings(plan, product.email_domain)
-        except AppError as exc:
-            warnings = [exc.message]
-    return {"product": present_product(product), "warnings": warnings}
+    partners = db.scalars(select(Partner).order_by(Partner.username)).all()
+    relations = {row.partner_id: row for row in db.scalars(select(PartnerProductPolicy).where(
+        PartnerProductPolicy.product_id == product.id)).all()}
+    return {"items": [relation_view(EffectivePolicy(product, partner, relations.get(partner.id))) for partner in partners]}
+
+
+@router.patch("/products/{product_id}/partners/{partner_id}")
+def update_product_partner(product_id: int, partner_id: int, body: ProductPartnerUpdate,
+                           db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+    # Same lock order used by the financial flows: partner then product.
+    partner = db.scalar(row_lock(db, select(Partner).where(Partner.id == partner_id)))
+    if partner is None:
+        raise AppError("همکار پیدا نشد", 404)
+    product = lock_product(db, product_id)
+    policy = resolve_policy(db, product, partner, lock=True)
+    row = policy.relation
+    if body.version != (row.version if row else 0):
+        raise conflict()
+    changes = body.model_dump(exclude_unset=True, exclude={"version"})
+    if row is None and changes:
+        row = PartnerProductPolicy(partner_id=partner.id, product_id=product.id, **changes)
+        db.add(row)
+    elif row is not None:
+        changed = {field: value for field, value in changes.items() if getattr(row, field) != value}
+        if changed:
+            for field, value in changed.items():
+                setattr(row, field, value)
+            row.version += 1
+    db.flush()
+    result = relation_view(EffectivePolicy(product, partner, row))
+    db.commit()
+    return result
+
+
+@router.post("/products/{product_id}/presets")
+def create_preset(product_id: int, body: OrderPresetIn, db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+    product = lock_product(db, product_id)
+    row = OrderPreset(product_id=product.id, **{**body.model_dump(), "title": nonblank(body.title, "عنوان الگو")})
+    db.add(row)
+    db.flush()
+    result = present_preset(row)
+    db.commit()
+    return result
+
+
+def _locked_preset(db: Session, product_id: int, preset_id: int, version: int) -> OrderPreset:
+    lock_product(db, product_id)
+    row = db.scalar(row_lock(db, select(OrderPreset).where(
+        OrderPreset.product_id == product_id, OrderPreset.id == preset_id,
+    )))
+    if row is None:
+        raise AppError("الگوی سفارش پیدا نشد", 404)
+    if row.version != version:
+        raise conflict()
+    return row
+
+
+@router.patch("/products/{product_id}/presets/{preset_id}")
+def update_preset(product_id: int, preset_id: int, body: OrderPresetUpdate,
+                  db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+    row = _locked_preset(db, product_id, preset_id, body.version)
+    updates = body.model_dump(exclude_unset=True, exclude={"version"})
+    if "title" in updates:
+        updates["title"] = nonblank(updates["title"], "عنوان الگو")
+    changed = {field: value for field, value in updates.items() if getattr(row, field) != value}
+    if changed:
+        for field, value in changed.items():
+            setattr(row, field, value)
+        row.version += 1
+    db.flush()
+    result = present_preset(row)
+    db.commit()
+    return result
+
+
+@router.delete("/products/{product_id}/presets/{preset_id}")
+def delete_preset(product_id: int, preset_id: int, version: int = Query(ge=1),
+                  db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+    db.delete(_locked_preset(db, product_id, preset_id, version))
+    db.commit()
+    return {"ok": True}
 
 
 def _partner_username(value: str) -> str:
@@ -293,7 +364,7 @@ def _partner_username(value: str) -> str:
 
 def _partner_credits(db: Session, partner: Partner) -> list[dict]:
     products = (
-        db.execute(select(Product).options(joinedload(Product.panel)).order_by(Product.id))
+        db.execute(select(Product).options(joinedload(Product.panel), selectinload(Product.presets)).order_by(Product.id))
         .unique()
         .scalars()
         .all()
@@ -304,6 +375,8 @@ def _partner_credits(db: Session, partner: Partner) -> list[dict]:
             select(PartnerProductCredit).where(PartnerProductCredit.partner_id == partner.id)
         ).all()
     }
+    relations = {row.product_id: row for row in db.scalars(select(PartnerProductPolicy).where(
+        PartnerProductPolicy.partner_id == partner.id)).all()}
     items = []
     for product in products:
         credit = credits.get(product.id)
@@ -312,6 +385,7 @@ def _partner_credits(db: Session, partner: Partner) -> list[dict]:
                 **present_product(product),
                 "credit_gb": dec_str(credit.credit_gb) if credit else "0",
                 "credit_days": int(credit.credit_days) if credit else 0,
+                "relation": relation_view(EffectivePolicy(product, partner, relations.get(product.id))),
             }
         )
     return items
@@ -320,18 +394,8 @@ def _partner_credits(db: Session, partner: Partner) -> list[dict]:
 @router.get("/partners")
 def list_partners(db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
     rows = db.scalars(select(Partner).order_by(Partner.id.desc())).all()
-    return {
-        "items": [
-            {
-                "id": row.id,
-                "username": row.username,
-                "balance_toman": int(row.balance_toman),
-                "banned": bool(row.banned),
-                "created_jalali": present_ledger_created(row),
-            }
-            for row in rows
-        ]
-    }
+    counts = dict(db.execute(select(Subscription.partner_id, func.count()).group_by(Subscription.partner_id)).all())
+    return {"items": [_partner_view(row, counts.get(row.id, 0)) for row in rows]}
 
 
 def present_ledger_created(partner: Partner) -> str | None:
@@ -340,15 +404,42 @@ def present_ledger_created(partner: Partner) -> str | None:
     return format_datetime_jalali(partner.created_at)
 
 
+def _partner_view(partner: Partner, subscription_count: int) -> dict:
+    return {
+        "id": partner.id,
+        "username": partner.username,
+        "display_name": partner.display_name,
+        "admin_note": partner.admin_note,
+        "balance_toman": int(partner.balance_toman),
+        "banned": bool(partner.banned),
+        "sales_suspended": bool(partner.sales_suspended),
+        "created_jalali": present_ledger_created(partner),
+        "subscription_count": int(subscription_count),
+        "version": int(partner.version or 1),
+    }
+
+
+def _partner_detail(db: Session, partner: Partner) -> dict:
+    count = db.scalar(select(func.count()).select_from(Subscription).where(Subscription.partner_id == partner.id)) or 0
+    return {**_partner_view(partner, count), "credits": _partner_credits(db, partner)}
+
+
 @router.post("/partners")
 def create_partner(body: PartnerIn, db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
     username = _partner_username(body.username)
     if db.scalar(select(Partner.id).where(Partner.username == username)):
         raise AppError("این نام کاربری قبلاً ثبت شده")
-    partner = Partner(username=username, password_hash=hash_password(body.password), balance_toman=0, banned=False)
+    partner = Partner(username=username, password_hash=hash_password(body.password), balance_toman=0, banned=False,
+                      display_name=body.display_name, admin_note=body.admin_note, sales_suspended=body.sales_suspended)
     db.add(partner)
-    db.flush()
-    return {"id": partner.id, "username": partner.username, "balance_toman": 0, "banned": False}
+    try:
+        db.flush()
+        result = _partner_view(partner, 0)
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise AppError("این نام کاربری قبلاً ثبت شده", 409) from exc
+    return result
 
 
 @router.get("/partners/{partner_id}")
@@ -356,22 +447,83 @@ def get_partner(partner_id: int, db: Session = Depends(get_db), _: AdminUser = D
     partner = db.get(Partner, partner_id)
     if partner is None:
         raise AppError("همکار پیدا نشد", 404)
-    return {
-        "id": partner.id,
-        "username": partner.username,
-        "balance_toman": int(partner.balance_toman),
-        "banned": bool(partner.banned),
-        "credits": _partner_credits(db, partner),
-    }
+    return _partner_detail(db, partner)
+
+
+@router.patch("/partners/{partner_id}")
+def update_partner(partner_id: int, body: PartnerUpdate, db: Session = Depends(get_db),
+                   _: AdminUser = Depends(current_admin)):
+    partner = db.scalar(row_lock(db, select(Partner).where(Partner.id == partner_id)))
+    if partner is None:
+        raise AppError("همکار پیدا نشد", 404)
+    if partner.version != body.version:
+        raise conflict()
+    updates = body.model_dump(exclude_unset=True, exclude={"version"})
+    if "username" in updates:
+        updates["username"] = _partner_username(updates["username"])
+        if db.scalar(select(Partner.id).where(Partner.username == updates["username"], Partner.id != partner.id)):
+            raise AppError("این نام کاربری قبلاً ثبت شده", 409)
+    changes = {field: value for field, value in updates.items() if getattr(partner, field) != value}
+    if changes:
+        for field, value in changes.items():
+            setattr(partner, field, value)
+        partner.version += 1
+        partner.updated_at = utcnow()
+    try:
+        db.flush()
+        result = _partner_detail(db, partner)
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise AppError("این نام کاربری قبلاً ثبت شده", 409) from exc
+    return result
+
+
+@router.patch("/partners/{partner_id}/products/{product_id}")
+def update_partner_product(partner_id: int, product_id: int, body: ProductPartnerUpdate,
+                           db: Session = Depends(get_db), admin: AdminUser = Depends(current_admin)):
+    return update_product_partner(product_id, partner_id, body, db, admin)
+
+
+def _adjustment_session(request: Request) -> dict:
+    from app.core.deps import _bearer
+    from app.core.security import decode_token
+
+    try:
+        return decode_token(_bearer(request), "admin")
+    except ValueError:
+        raise AppError("نشست نامعتبر است", 401) from None
+
+
+@router.post("/partners/{partner_id}/adjust/quote")
+def preview_adjustment(partner_id: int, body: AdjustIn, request: Request, db: Session = Depends(get_db),
+                       admin: AdminUser = Depends(current_admin)):
+    from app.services import consent
+    from app.services.subscriptions import adjustment_inputs, quote_adjustment
+
+    result = quote_adjustment(db, partner_id=partner_id, asset=body.asset, amount=body.amount,
+                              product_id=body.product_id)
+    inputs = adjustment_inputs(partner_id, body.asset, body.amount, body.product_id)
+    result["consent_token"] = consent.issue_adjustment(_adjustment_session(request), inputs, result)
+    return result
 
 
 @router.post("/partners/{partner_id}/adjust")
 def adjust_partner(
     partner_id: int,
     body: AdjustIn,
+    request: Request,
     db: Session = Depends(get_db),
     admin: AdminUser = Depends(current_admin),
 ):
+    from app.services import consent
+    from app.services.subscriptions import adjustment_inputs
+
+    inputs = adjustment_inputs(partner_id, body.asset, body.amount, body.product_id)
+    consent.authorize(db, body.consent_token, _adjustment_session(request), "admin_adjust", inputs)
+    # Session revocation/password change locks this owner row first. Keep it
+    # held until the adjustment and its idempotency marker have committed.
+    db.scalar(select(AdminUser).where(AdminUser.id == admin.id).with_for_update())
     partner = admin_adjust(
         db,
         partner_id=partner_id,
@@ -421,31 +573,21 @@ def list_subscriptions(
     q: str | None = None,
     partner_id: int | None = None,
     product_id: int | None = None,
+    panel_id: int | None = None,
+    status: str | None = None,
+    expiry_from: str | None = None,
+    expiry_to: str | None = None,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
-    query = select(Subscription).options(
-        joinedload(Subscription.partner),
-        joinedload(Subscription.product).joinedload(Product.panel),
+    from app.services.subscription_filters import predicates
+    filters = predicates(partner_id=partner_id, product_id=product_id, panel_id=panel_id, q=q,
+                         status=status, expiry_from=expiry_from, expiry_to=expiry_to)
+    query = select(Subscription).where(*filters).options(
+        joinedload(Subscription.partner), joinedload(Subscription.product).joinedload(Product.panel),
     )
-    count_query = select(func.count()).select_from(Subscription)
-    if partner_id:
-        query = query.where(Subscription.partner_id == partner_id)
-        count_query = count_query.where(Subscription.partner_id == partner_id)
-    if product_id:
-        query = query.where(Subscription.product_id == product_id)
-        count_query = count_query.where(Subscription.product_id == product_id)
-    if q:
-        text = q.strip().lower()
-        query = query.where(contains_text(Subscription.username, text))
-        count_query = count_query.where(contains_text(Subscription.username, text))
-    total = db.scalar(count_query) or 0
-    rows = (
-        db.execute(query.order_by(Subscription.id.desc()).limit(limit).offset(offset))
-        .unique()
-        .scalars()
-        .all()
-    )
+    total = db.scalar(select(func.count()).select_from(Subscription).where(*filters)) or 0
+    rows = db.execute(query.order_by(Subscription.id.desc()).limit(limit).offset(offset)).unique().scalars().all()
     return {"items": [present_subscription(row) for row in rows], "total": total}
 
 

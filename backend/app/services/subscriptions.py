@@ -35,6 +35,7 @@ from app.services.billing import (
     refund_delete,
     reset_cost_toman,
 )
+from app.services.product_policy import ensure_operation, resolve_policy, validate_remaining
 
 logger = logging.getLogger("partner.billing")
 
@@ -69,7 +70,12 @@ def _parse_end(value: str) -> date:
 
 
 def _check_cap(value) -> Decimal:
-    cap = qgb(value)
+    try:
+        if not D(value).is_finite():
+            raise ValueError
+        cap = qgb(value)
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise AppError("حجم نامعتبر است") from exc
     if cap < 1:
         raise AppError("حجم باید حداقل ۱ گیگ باشد")
     if cap > MAX_GB:
@@ -260,10 +266,11 @@ def _charge_ledgers(db, partner_id, product_id, subscription_id, charge, reason:
     return rows
 
 
-def _give_credit(db, credit, partner_id, product_id, subscription_id, gb, days, reason: str, actor: Actor) -> None:
+def _give_credit(db, credit, partner_id, product_id, subscription_id, gb, days, reason: str, actor: Actor) -> list[WalletLedger]:
+    rows = []
     if D(gb) > 0:
         credit.credit_gb = qgb(D(credit.credit_gb) + D(gb))
-        _ledger(
+        rows.append(_ledger(
             db,
             partner_id=partner_id,
             asset="gb",
@@ -272,10 +279,10 @@ def _give_credit(db, credit, partner_id, product_id, subscription_id, gb, days, 
             subscription_id=subscription_id,
             reason=reason,
             actor=actor,
-        )
+        ))
     if int(days) > 0:
         credit.credit_days = int(credit.credit_days) + int(days)
-        _ledger(
+        rows.append(_ledger(
             db,
             partner_id=partner_id,
             asset="days",
@@ -284,7 +291,8 @@ def _give_credit(db, credit, partner_id, product_id, subscription_id, gb, days, 
             subscription_id=subscription_id,
             reason=reason,
             actor=actor,
-        )
+        ))
+    return rows
 
 
 def panel_identity(sub, product) -> tuple[str, int]:
@@ -347,6 +355,22 @@ def used_bytes_of(info: dict) -> int:
     return int(info.get("u") or 0) + int(info.get("d") or 0)
 
 
+def verified_used_bytes(sub: Subscription, info: dict) -> int:
+    """Financial calculations require both real counters and the owned panel identity."""
+    if not owns_panel_user(info, panel_email(sub, sub.product)):
+        raise AppError(FOREIGN_TARGET, 409)
+    try:
+        counters = []
+        for key in ("u", "d"):
+            value = D(info[key])
+            if not value.is_finite() or not 0 <= value <= 2**63 - 1 or value != value.to_integral_value():
+                raise ValueError
+            counters.append(int(value))
+        return sum(counters)
+    except (ArithmeticError, TypeError, KeyError, ValueError) as exc:
+        raise AppError("مصرف معتبر از پنل خوانده نشد", 502) from exc
+
+
 def used_gb_of(info: dict) -> Decimal:
     return bytes_to_gb(used_bytes_of(info))
 
@@ -366,6 +390,23 @@ def _fetch_new_user(gateway, email: str) -> dict:
 def _ensure_panel(product: Product) -> None:
     if product.panel.status == "disabled":
         raise AppError("پنل این محصول غیرفعال است")
+
+
+def resolve_create_order(policy, traffic_cap_gb, end_date: str, now=None):
+    """The same technical and commercial validation is used for quote and debit."""
+    if traffic_cap_gb is None or not end_date:
+        raise AppError("حجم و تاریخ پایان لازم است")
+    cap = _check_cap(traffic_cap_gb)
+    current = now_tehran(now)
+    end = _parse_end(end_date)
+    if end <= current.date():
+        raise AppError("تاریخ پایان باید بعد از امروز باشد")
+    days = need_days(end, current.date())
+    if days > MAX_DAYS:
+        raise AppError("بازه زمانی نامعتبر است")
+    ensure_operation(policy, "create")
+    validate_remaining(policy, remaining_bytes=gb_to_bytes(cap), remaining_days=days)
+    return cap, end, days
 
 
 def charge_view(charge) -> dict:
@@ -434,6 +475,19 @@ def _resolve_increase(sub: Subscription, traffic_cap_gb, end_date: str | None, n
     if need_gb == 0 and days == 0:
         raise AppError("تغییری برای اعمال نیست")
     return new_cap, new_exp, need_gb, days, base, end
+
+
+def resolve_increase_order(sub, policy, traffic_cap_gb, end_date, now, used_bytes):
+    new_cap, new_exp, need_gb, days, base, end = _resolve_increase(sub, traffic_cap_gb, end_date, now)
+    ensure_operation(policy, "increase", gb_changed=need_gb > 0, days_changed=days > 0)
+    remaining_bytes = None
+    if need_gb > 0:
+        if used_bytes is None:
+            raise AppError("مصرف معتبر از پنل خوانده نشد", 502)
+        remaining_bytes = max(0, gb_to_bytes(new_cap) - used_bytes)
+    remaining_days = (end - now_tehran(now).date()).days if days > 0 else None
+    validate_remaining(policy, remaining_bytes=remaining_bytes, remaining_days=remaining_days)
+    return new_cap, new_exp, need_gb, days, base, end, remaining_bytes, remaining_days
 
 
 def increase_subscription(
@@ -547,6 +601,8 @@ def delete_subscription(
 def reset_link(db: Session, *, sub_id: int, partner_id: int | None, gateway):
     sub = lock_subscription(db, sub_id, partner_id) if partner_id is not None else get_subscription(db, sub_id)
     _ensure_panel(sub.product)
+    policy = resolve_policy(db, sub.product, sub.partner, lock=partner_id is not None)
+    ensure_operation(policy, "reset_link", actor_type="partner" if partner_id is not None else "admin")
     email = panel_email(sub, sub.product)
     try:
         if not owns_panel_user(gateway.fetch_by_id(sub.v2_user_id), email):
@@ -593,6 +649,8 @@ def set_subscription_ban(
     gateway,
 ):
     sub = lock_subscription(db, sub_id, partner_id)
+    policy = resolve_policy(db, sub.product, sub.partner, lock=True)
+    ensure_operation(policy, "ban" if banned else "unban", actor_type=actor.type)
     if not banned and sub.blocked_by_partner_ban and actor.type == "partner":
         raise AppError("این مسدودی به‌خاطر مسدود بودن همکار است و فقط با رفع مسدودیت همکار باز می‌شود")
     _ensure_panel(sub.product)
@@ -645,6 +703,60 @@ def update_note(db: Session, *, sub_id: int, partner_id: int | None, note: str |
     return sub
 
 
+def adjustment_inputs(partner_id, asset, amount, product_id):
+    """Stable intent for the administrator's preview and confirmation."""
+    return [partner_id, asset, format(D(amount).normalize(), "f"), product_id]
+
+
+def _adjust_values(db, partner, asset, amount, product_id, *, lock=False):
+    try:
+        delta = D(amount)
+        if not delta.is_finite():
+            raise ValueError
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise AppError("مقدار تعدیل نامعتبر است") from exc
+    if delta == 0:
+        raise AppError("مقدار تعدیل نمی‌تواند صفر باشد")
+    if abs(delta) > Decimal("1000000000"):
+        raise AppError("مقدار تعدیل بیش از حد بزرگ است")
+    if asset not in {"toman", "gb", "days"}:
+        raise AppError("دارایی نامعتبر است")
+    if asset != "gb" and delta != delta.to_integral_value():
+        raise AppError("مبلغ تومان باید عدد صحیح باشد" if asset == "toman" else "اعتبار روز باید عدد صحیح باشد")
+    if asset == "gb" and delta != qgb(delta):
+        raise AppError("مقدار گیگ حداکثر شش رقم اعشار دارد")
+    credit = None
+    if asset == "toman":
+        if product_id is not None:
+            raise AppError("تعدیل تومان به محصول وابسته نیست")
+        before = D(partner.balance_toman)
+    else:
+        if not product_id:
+            raise AppError("برای اعتبار گیگ یا روز باید محصول انتخاب شود")
+        load_product(db, product_id)
+        if lock:
+            credit = lock_credit(db, partner.id, product_id)
+            available_gb, available_days = credit.credit_gb, credit.credit_days
+        else:
+            available_gb, available_days = read_credit(db, partner.id, product_id)
+        before = D(available_gb if asset == "gb" else available_days)
+    updated = before + delta
+    if updated < 0:
+        message = {"gb": "اعتبار گیگ منفی نمی‌شود", "days": "اعتبار روز منفی نمی‌شود", "toman": "موجودی تومان منفی نمی‌شود"}
+        raise AppError(message[asset])
+    fields = {"asset": asset, "product_id": product_id, "partner_id": partner.id,
+              "before": dec_str(before), "amount": dec_str(delta), "after": dec_str(updated)}
+    return fields, updated, delta, credit
+
+
+def quote_adjustment(db, *, partner_id, asset, amount, product_id):
+    partner = db.get(Partner, partner_id)
+    if partner is None:
+        raise AppError("همکار پیدا نشد", 404)
+    fields, _, _, _ = _adjust_values(db, partner, asset, amount, product_id)
+    return fields
+
+
 def admin_adjust(
     db: Session,
     *,
@@ -654,60 +766,43 @@ def admin_adjust(
     product_id: int | None,
     actor: Actor,
 ) -> Partner:
+    from app.services import consent
+
     partner = lock_partner_row(db, partner_id, allow_banned=True)
-    delta = D(amount)
-    if delta == 0:
-        raise AppError("مقدار تعدیل نمی‌تواند صفر باشد")
-    if abs(delta) > Decimal("1000000000"):
-        raise AppError("مقدار تعدیل بیش از حد بزرگ است")
+    proof = db.info.get("financial_consent")
+    if proof is not None:
+        if proof["kind"] != "admin_adjust" or proof["role"] != "admin" or int(proof["sub"]) != actor.id:
+            raise consent.conflict()
+        if not consent._session_valid(db, proof):
+            raise consent.conflict()
+        if db.scalar(select(WalletLedger.id).where(WalletLedger.consent_ref == proof["ref"])) is not None:
+            return partner
+    try:
+        fields, updated, delta, credit = _adjust_values(db, partner, asset, amount, product_id, lock=True)
+    except AppError as exc:
+        if proof is not None:
+            raise consent.conflict() from exc
+        raise
+    if proof is not None:
+        consent.check_adjustment(db, proof, fields)
     if asset == "toman":
-        if delta != delta.to_integral_value():
-            raise AppError("مبلغ تومان باید عدد صحیح باشد")
-        updated = int(partner.balance_toman) + int(delta)
-        if updated < 0:
-            raise AppError("موجودی تومان منفی نمی‌شود")
-        partner.balance_toman = updated
-        _ledger(
-            db,
-            partner_id=partner.id,
-            asset="toman",
-            amount=int(delta),
-            product_id=None,
-            subscription_id=None,
-            reason="admin_adjust",
-            actor=actor,
-        )
-        return partner
-    if asset not in {"gb", "days"}:
-        raise AppError("دارایی نامعتبر است")
-    if not product_id:
-        raise AppError("برای اعتبار گیگ یا روز باید محصول انتخاب شود")
-    load_product(db, product_id)
-    credit = lock_credit(db, partner.id, product_id)
-    if asset == "gb":
-        updated_gb = qgb(D(credit.credit_gb) + delta)
-        if updated_gb < 0:
-            raise AppError("اعتبار گیگ منفی نمی‌شود")
-        credit.credit_gb = updated_gb
-        stored = delta
+        partner.balance_toman = int(updated)
+    elif asset == "gb":
+        credit.credit_gb = qgb(updated)
     else:
-        if delta != delta.to_integral_value():
-            raise AppError("اعتبار روز باید عدد صحیح باشد")
-        updated_days = int(credit.credit_days) + int(delta)
-        if updated_days < 0:
-            raise AppError("اعتبار روز منفی نمی‌شود")
-        credit.credit_days = updated_days
-        stored = int(delta)
-    _ledger(
+        credit.credit_days = int(updated)
+    row = _ledger(
         db,
         partner_id=partner.id,
         asset=asset,
-        amount=stored,
+        amount=delta,
         product_id=product_id,
         subscription_id=None,
         reason="admin_adjust",
         actor=actor,
     )
+    if row is not None and proof is not None:
+        row.consent_ref = proof["ref"]
     return partner
 
 
@@ -719,10 +814,7 @@ def _affordable(toman: int, balance: int) -> tuple[bool, int]:
 def _quote_used_bytes(sub: Subscription, gateway) -> int:
     if gateway is None:
         raise AppError("اتصال پنل برای خواندن مصرف لازم است", 502)
-    info = gateway.get_user_info(sub.v2_user_id)
-    if not owns_panel_user(info, panel_email(sub, sub.product)):
-        raise AppError(FOREIGN_TARGET, 409)
-    return used_bytes_of(info)
+    return verified_used_bytes(sub, gateway.get_user_info(sub.v2_user_id))
 
 
 def quote_operation(
@@ -736,11 +828,15 @@ def quote_operation(
     end_date: str | None,
     gateway,
     now: datetime | None = None,
+    username: str | None = None,
+    note: str | None = None,
 ) -> dict:
     current = now_tehran(now)
     partner = db.get(Partner, partner_id)
     if partner is None:
         raise AppError("همکار پیدا نشد", 404)
+    if partner.banned:
+        raise AppError("حساب همکار مسدود است", 403)
     message = None
     gb_refund = Decimal(0)
     days_refund = 0
@@ -748,40 +844,55 @@ def quote_operation(
     base = current.date()
     end = None
     charge = quote_charge(0, 0, 0, 0, 0, 0)
+    remaining_bytes = None
+    remaining_days = None
+    sub = None
+    resulting_cap = None
+    resulting_exp = None
     product: Product
     if action == "create":
         if not product_id:
             raise AppError("محصول را انتخاب کنید")
         product = load_product(db, product_id)
-        if not product.active:
-            raise AppError("این محصول خاموش است و ساخت اشتراک جدید ممکن نیست")
-        if traffic_cap_gb is None or not end_date:
-            raise AppError("حجم و تاریخ پایان لازم است")
-        cap = _check_cap(traffic_cap_gb)
-        end = _parse_end(end_date)
-        if end <= base:
-            raise AppError("تاریخ پایان باید بعد از امروز باشد")
-        days = need_days(end, base)
+        _ensure_panel(product)
+        policy = resolve_policy(db, product, partner)
+        cap, end, days = resolve_create_order(policy, traffic_cap_gb, end_date, current)
+        if username is not None:
+            normalize_username(username)
+        if len((note or "").strip()) > 2000:
+            raise AppError("یادداشت طولانی است")
+        remaining_bytes = gb_to_bytes(cap)
+        remaining_days = days
+        resulting_cap, resulting_exp = cap, end_of_day_ts(end)
         credit_gb, credit_days = read_credit(db, partner.id, product.id)
-        charge = quote_charge(cap, days, credit_gb, credit_days, product.price_per_gb, product.price_per_day)
+        charge = quote_charge(cap, days, credit_gb, credit_days, policy.price_per_gb, policy.price_per_day)
     else:
         if not subscription_id:
             raise AppError("اشتراک مشخص نیست")
         sub = get_subscription(db, subscription_id, partner.id)
         product = sub.product
+        _ensure_panel(product)
+        policy = resolve_policy(db, product, partner)
+        resulting_cap, resulting_exp = sub.traffic_cap_gb, sub.expired_at
         credit_gb, credit_days = read_credit(db, partner.id, product.id)
         if action == "increase":
-            _new_cap, _new_exp, need_gb, days, base, end = _resolve_increase(sub, traffic_cap_gb, end_date, current)
+            _, _, need_gb, _, _, _ = _resolve_increase(sub, traffic_cap_gb, end_date, current)
+            raw = _quote_used_bytes(sub, gateway) if need_gb > 0 else None
+            used = bytes_to_gb(raw) if raw is not None else None
+            (resulting_cap, resulting_exp, need_gb, days, base, end,
+             remaining_bytes, remaining_days) = resolve_increase_order(sub, policy, traffic_cap_gb, end_date, current, raw)
             charge = quote_charge(
-                need_gb, days, credit_gb, credit_days, product.price_per_gb, product.price_per_day
+                need_gb, days, credit_gb, credit_days, policy.price_per_gb, policy.price_per_day
             )
         elif action == "decrease":
             used_bytes = None
-            if traffic_cap_gb is not None and qgb(traffic_cap_gb) < qgb(sub.traffic_cap_gb):
+            gb_changed = traffic_cap_gb is not None and _check_cap(traffic_cap_gb) < qgb(sub.traffic_cap_gb)
+            ensure_operation(policy, "decrease", gb_changed=gb_changed, days_changed=bool(end_date))
+            if gb_changed:
                 used_bytes = _quote_used_bytes(sub, gateway)
                 used = bytes_to_gb(used_bytes)
             try:
-                _cap, _exp, gb_refund, days_refund = _resolve_decrease(
+                resulting_cap, resulting_exp, gb_refund, days_refund = _resolve_decrease(
                     sub, traffic_cap_gb, end_date, current, used_bytes
                 )
             except AppError as exc:
@@ -795,20 +906,23 @@ def quote_operation(
                 end = _parse_end(end_date)
             base = ts_to_tehran_date(int(sub.expired_at))
         elif action == "delete":
+            ensure_operation(policy, "delete")
             used = bytes_to_gb(_quote_used_bytes(sub, gateway))
             left = days_left(int(sub.expired_at), int(current.timestamp()))
             gb_refund, days_refund = refund_delete(sub.traffic_cap_gb, used, left)
             base = current.date()
             end = ts_to_tehran_date(int(sub.expired_at))
+            resulting_cap, resulting_exp = None, None
         elif action == "reset_traffic":
+            ensure_operation(policy, "reset_traffic")
             raw_used = _quote_used_bytes(sub, gateway)
             used = bytes_to_gb(raw_used)
             if raw_used <= 0:
                 message = "مصرفی برای ریست وجود ندارد"
                 cost = 0
             else:
-                cost = reset_cost_toman(raw_used, product.price_per_gb)
-            charge = quote_charge(used or 0, 0, 0, 0, product.price_per_gb, product.price_per_day)
+                cost = reset_cost_toman(raw_used, policy.price_per_gb)
+            charge = quote_charge(used or 0, 0, 0, 0, policy.price_per_gb, policy.price_per_day)
             charge = type(charge)(
                 need_gb=qgb(used or 0),
                 need_days=0,
@@ -835,8 +949,8 @@ def quote_operation(
         "end_jalali": format_jalali_date(end) if end else None,
         **charge_view(charge),
         **({
-            "gb_cost_toman": floor_money(charge.gb_paid, product.price_per_gb),
-            "days_cost_toman": floor_money(charge.days_paid, product.price_per_day),
+            "gb_cost_toman": floor_money(charge.gb_paid, policy.price_per_gb),
+            "days_cost_toman": floor_money(charge.days_paid, policy.price_per_day),
         } if action == "create" else {}),
         "gb_refund": dec_str(gb_refund),
         "days_refund": days_refund,
@@ -844,7 +958,20 @@ def quote_operation(
         "balance_toman": int(partner.balance_toman),
         "credit_gb": dec_str(credit_gb),
         "credit_days": credit_days,
-        "price_per_gb": int(product.price_per_gb),
-        "price_per_day": int(product.price_per_day),
+        "price_per_gb": int(policy.price_per_gb),
+        "price_per_day": int(policy.price_per_day),
         "product_name": product.name,
+        "policy_snapshot": policy.snapshot(),
+        "remaining_after_bytes": remaining_bytes,
+        "remaining_after_gb": dec_str(bytes_to_gb(remaining_bytes)) if remaining_bytes is not None else None,
+        "remaining_after_days": remaining_days,
+        "usage_read_at": utcnow().isoformat() if used is not None else None,
+        "before_cap_gb": dec_str(sub.traffic_cap_gb) if sub is not None else None,
+        "after_cap_gb": dec_str(resulting_cap) if resulting_cap is not None else None,
+        "before_end_jalali": format_jalali_date(ts_to_tehran_date(sub.expired_at)) if sub is not None else None,
+        "after_end_jalali": format_jalali_date(ts_to_tehran_date(resulting_exp)) if resulting_exp is not None else None,
+        "before": {"traffic_cap_gb": dec_str(sub.traffic_cap_gb), "expired_at": sub.expired_at,
+                   "used_gb": dec_str(used) if used is not None else None} if sub else None,
+        "after": {"traffic_cap_gb": dec_str(resulting_cap), "expired_at": resulting_exp,
+                  "used_gb": "0" if action == "reset_traffic" else (dec_str(used) if used is not None else None)} if resulting_cap is not None else None,
     }

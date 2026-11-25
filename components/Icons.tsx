@@ -30,6 +30,13 @@ const paths = {
   ban: <><circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/></>,
   trash: <path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/>,
   note: <path d="M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h4"/>,
+  reports: <><path d="M4 3v17h17M8 15v-4m5 4V7m5 8v-6"/></>,
+  bell: <><path d="M18 8a6 6 0 0 0-12 0v6l-2 3h16l-2-3V8m-9 12a3 3 0 0 0 6 0"/></>,
+  moon: <path d="M20 15.2A9 9 0 0 1 8.8 4 9 9 0 1 0 20 15.2Z"/>,
+  sun: <><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4"/></>,
+  monitor: <><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></>,
+  check: <path d="m5 12 4 4 10-10"/>,
+  collapse: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16m-5-12-3 4 3 4"/></>,
   info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></>,
 } satisfies Record<string, ReactNode>;
 

@@ -1,199 +1,326 @@
 "use client";
 
-import Link from "next/link";
-import { useParams, usePathname, useRouter } from "next/navigation";
-import { type FormEvent, useEffect, useRef, useState } from "react";
-import { api } from "@/lib/api";
-import { formatAmount, formatDays, formatGb, formatToman } from "@/lib/format";
-import type { Product } from "@/lib/types";
+import { Suspense, useEffect, useRef, useState, type FormEvent } from "react";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import { api, ApiError, sessionToken } from "@/lib/api";
+import { faDigits, formatAmount, formatDate, formatDays, formatGb, formatInt, formatToman, STATUS_LABEL } from "@/lib/format";
+import { type ManagedPartner, type PartnerDetail, type PartnerProductRelation, type PartnerProductCredit, pageFor, partnerStatus } from "@/lib/management";
+import type { SubscriptionRow } from "@/lib/types";
 import { Badge, Banner, Button, Field, inputClass } from "@/components/ui";
-import { ActionLink, Facts, NavRow, PageHead, ResponsiveTable, Wallet } from "@/components/Design";
+import { ActionLink, Facts, PageHead, ResponsiveTable, Wallet } from "@/components/Design";
+import { ManagementLoading, Money, Pagination, PartnerBadge, PrivacyGate, ProductBadge, RelationEditor } from "@/components/Management";
+import { FinancialValue, FluidTabs, usePreferences } from "@/components/Preferences";
 import { Modal } from "@/components/Modal";
+import { PartnerSecurity } from "@/components/PartnerSecurity";
+import LedgerPage from "@/components/LedgerTable";
 
-type Partner = { id:number; username:string; balance_toman:number; banned:boolean };
-type Detail = Partner & { credits:Array<Product & { credit_gb:string; credit_days:number }> };
 const root="/admin/partners";
+const partnerPattern="[A-Za-z0-9_.-]{3,64}";
+const tabs=[{id:"profile",label:"مشخصات"},{id:"products",label:"محصولات و تعرفه‌ها"},{id:"finance",label:"حساب مالی"},{id:"subscriptions",label:"اشتراک‌ها"},{id:"security",label:"امنیت و نشست‌ها"}];
 
-function badge(partner:Partner) {
-  return <Badge tone={partner.banned?"bad":"ok"}>{partner.banned?"مسدود":"فعال"}</Badge>;
+function partnerContext(params:URLSearchParams|Readonly<URLSearchParams>){
+  const context=new URLSearchParams();
+  for(const key of ["q","status","page"]){const value=params.get(key);if(value)context.set(key,value);}
+  return context;
 }
+function querySuffix(params:URLSearchParams){return params.size?"?"+params.toString():"";}
 
-export default function PartnersPage() {
-  const params=useParams<{id?:string}>();
-  const pathname=usePathname(), router=useRouter();
-  const createOpen=pathname===root+"/new";
-  const base=root+"/"+params.id;
-  const credits=pathname===base+"/credits";
-  const wallet=pathname===base+"/wallet";
-  const adjustCredit=pathname===base+"/credits/adjust";
-  const access=pathname===base+"/access";
-  const [items,setItems]=useState<Partner[]|null>(null);
+function PartnersIndex(){
+  const router=useRouter();
+  const params=useSearchParams(),q=params.get("q")||"",status=params.get("status")||"all";
+  const [draft,setDraft]=useState(q);
+  const [items,setItems]=useState<ManagedPartner[]|null>(null);
   const [error,setError]=useState("");
-  const [username,setUsername]=useState("");
-  const [password,setPassword]=useState("");
-  const [selected,setSelected]=useState<Detail|null>(null);
-  const [asset,setAsset]=useState<"gb"|"days">("gb");
-  const [amount,setAmount]=useState("");
-  const [productId,setProductId]=useState(0);
-  const [confirmation,setConfirmation]=useState<"balance"|"access"|null>(null);
-  const [pending,setPending]=useState(false);
-  const [notice,setNotice]=useState("");
-  const inFlight=useRef(false);
-
+  useEffect(()=>setDraft(q),[q]);
   useEffect(()=>{
-    let active=true;
-    if (createOpen) return;
-    if (params.id) {
-      api<Detail>(base).then(item=>{
-        if(!active) return;
-        setSelected(item);
-        const requested=Number(new URLSearchParams(window.location.search).get("product"));
-        setProductId(item.credits.some(p=>p.id===requested)?requested:item.credits[0]?.id||0);
-      }).catch(err=>{if(active)setError(err.message);});
-    } else {
-      api<{items:Partner[]}>(root).then(data=>{if(active)setItems(data.items);}).catch(err=>{if(active)setError(err.message);});
-    }
-    return()=>{active=false;};
-  },[params.id,base,createOpen]);
-
-  async function mutation(action:()=>Promise<void>) {
-    if (inFlight.current) return;
-    inFlight.current=true;setPending(true);setError("");setNotice("");
-    try { await action(); }
-    catch (err) { setError(err instanceof Error?err.message:"عملیات ناموفق بود."); }
-    finally { inFlight.current=false;setPending(false); }
+    let alive=true;
+    api<{items:ManagedPartner[]}>(root).then(data=>{if(alive)setItems(data.items);}).catch(err=>{if(alive)setError(err.message);});
+    return()=>{alive=false;};
+  },[]);
+  function visit(query:string,filter:string,page=1){
+    const p=new URLSearchParams();
+    if(query)p.set("q",query);if(filter!=="all")p.set("status",filter);if(page>1)p.set("page",String(page));
+    router.replace(root+querySuffix(p),{scroll:false});
   }
-
-  function create(event:FormEvent) {
-    event.preventDefault();
-    return mutation(async()=>{
-      await api(root,{method:"POST",body:{username,password}});
-      router.push(root);
-    });
-  }
-
-  const kind=wallet?"toman":asset;
-  function adjust() {
-    if(!selected||confirmation!=="balance") return;
-    return mutation(async()=>{
-      const data=await api<Pick<Detail,"id"|"balance_toman"|"credits">>(base+"/adjust",{
-        method:"POST",body:{asset:kind,amount,product_id:kind==="toman"?null:productId},
-      });
-      setSelected(current=>current?.id===data.id?{...current,...data}:current);
-      setAmount("");setConfirmation(null);setNotice("تعدیل ثبت شد.");
-    });
-  }
-
-  function changeAccess() {
-    if(!selected||confirmation!=="access") return;
-    return mutation(async()=>{
-      await api(base+(selected.banned?"/unban":"/ban"),{method:"POST"});
-      setConfirmation(null);
-      setNotice("وضعیت دسترسی تغییر کرد.");
-      try { setSelected(await api<Detail>(base)); }
-      catch { setError("وضعیت تغییر کرد، اما تازه‌سازی حساب ممکن نشد. صفحه را بازخوانی کنید."); }
-    });
-  }
-
-  const feedback=<>{error&&!confirmation&&<Banner>{error}</Banner>}{notice&&<Banner tone="ok">{notice}</Banner>}</>;
-  if(createOpen) return <div className="space-y-4">
-    <PageHead title="ایجاد همکار" back={{href:root,label:"همکاران"}}/>{feedback}
-    <form className="pc-card pc-form-card mx-auto max-w-2xl" onSubmit={create}>
-      <h2 className="pc-section-title">اطلاعات حساب</h2>
-      <Field label="نام کاربری"><input className={inputClass} dir="ltr" value={username} onChange={e=>setUsername(e.target.value)} required /></Field>
-      <Field label="رمز (حداقل ۸ نویسه)"><input className={inputClass} type="password" dir="ltr" autoComplete="new-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} required /></Field>
-      <div className="flex gap-2"><Button type="submit" disabled={pending}>{pending?"در حال ثبت…":"ساخت همکار"}</Button><ActionLink href={root} secondary>انصراف</ActionLink></div>
-    </form>
-  </div>;
-
-  if (!params.id) return <div className="space-y-4">
-    <PageHead title="همکاران" description="مدیریت حساب‌های همکار" action={<ActionLink href={root+"/new"} icon="plus">همکار جدید</ActionLink>}/>
-    {feedback}
-    {items ? <ResponsiveTable label="همکاران" icon="user" columns={["نام کاربری","موجودی کیف پول","وضعیت حساب","جزئیات"]}
-      empty="همکاری نیست." rows={items.map(item=>{
-        const name=<bdi dir="ltr">{item.username}</bdi>;
-        const balance=formatToman(item.balance_toman), status=badge(item);
-        const detail=<ActionLink secondary href={root+"/"+item.id}>جزئیات</ActionLink>;
-        return {id:item.id,cells:[name,balance,status,detail],title:name,summary:balance,aside:status,action:detail};
-      })}/> : !error&&<p role="status" className="pc-card pc-quiet">در حال بارگیری همکاران…</p>}
-  </div>;
-
-  const title=wallet?"تعدیل موجودی":adjustCredit?"تعدیل اعتبار محصول":access?"مدیریت دسترسی همکار":credits?"اعتبارهای همکار":"پروفایل همکار";
-  const product=selected?.credits.find(item=>item.id===productId);
+  const filtered=(items||[]).filter(item=>(status==="all"||partnerStatus(item)===status)&&[item.username,item.display_name||""].some(v=>v.toLocaleLowerCase().includes(q.toLocaleLowerCase())));
+  const result=pageFor(filtered,Number(params.get("page")||"1"));
+  const suffix=querySuffix(partnerContext(params));
   return <div className="space-y-4">
-    <PageHead title={title} back={{href:credits||wallet||adjustCredit||access?base:root,label:credits||wallet||adjustCredit||access?"پروفایل همکار":"همکاران"}}/>
-    {feedback}
-    {!selected ? !error&&<p role="status" className="pc-card pc-quiet">در حال بارگیری حساب…</p> : <>
-      <div className="pc-identity">
-        <span className="pc-avatar">{selected.username.charAt(0).toUpperCase()}</span>
-        <div className="min-w-0"><bdi dir="ltr" className="break-all font-bold">{selected.username}</bdi><div className="pc-quiet">حساب همکار</div></div>
-        <div className="ms-auto">{badge(selected)}</div>
-      </div>
-      {!(wallet||adjustCredit) && <nav className="pc-tabs" aria-label="بخش‌های پروفایل همکار">
-        <Link href={base} aria-current={!credits&&!access?"page":undefined}>نمای کلی</Link>
-        <Link href={base+"/credits"} aria-current={credits?"page":undefined}>اعتبارها</Link>
-        <Link href={base+"/access"} aria-current={access?"page":undefined}>مدیریت</Link>
-      </nav>}
-
-      {credits ? <ResponsiveTable label="اعتبارهای همکار" icon="product" columns={["محصول","اعتبار حجم","اعتبار روز","نرخ","عملیات"]}
-        empty="اعتبار محصولی برای نمایش وجود ندارد." rows={selected.credits.map(item=>{
-          const action=<ActionLink href={base+"/credits/adjust?product="+item.id} secondary>تعدیل</ActionLink>;
-          const gb=formatGb(item.credit_gb), days=formatDays(item.credit_days);
-          const rate=<>{formatToman(item.price_per_gb)} / گیگ · {formatToman(item.price_per_day)} / روز</>;
-          return {id:item.id,cells:[item.name,gb,days,rate,action],title:item.name,summary:<>{gb} · {days}<br/>{rate}</>,action};
-        })}/> : wallet||adjustCredit ? <div className="pc-grid-two">
-        <form className="pc-card pc-form-card" onSubmit={event=>{event.preventDefault();if(amount.trim()&&(wallet||productId))setConfirmation("balance");}}>
-          <h2 className="pc-section-title">تعدیل دارایی</h2>
-          {adjustCredit ? <>
-            <Field label="نوع دارایی"><select className={inputClass} value={asset} onChange={e=>setAsset(e.target.value==="gb"?"gb":"days")}>
-              <option value="gb">اعتبار حجم محصول</option><option value="days">اعتبار روز محصول</option>
-            </select></Field>
-            <Field label="محصول"><select className={inputClass} value={productId} onChange={e=>setProductId(Number(e.target.value))} required>
-              <option value={0} disabled>انتخاب محصول</option>
-              {selected.credits.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
-            </select></Field>
-          </> : <Facts rows={[["نوع دارایی","تومان سراسری"]]}/>}
-          <Field label="مقدار (منفی برای کسر)"><input className={inputClass} dir="ltr" value={amount} onChange={e=>setAmount(e.target.value)} required /></Field>
-          <div className="flex gap-2"><Button type="submit" disabled={pending||(!wallet&&!productId)}>بررسی تعدیل</Button><ActionLink href={base} secondary>انصراف</ActionLink></div>
-        </form>
-        <section className="pc-card">
-          <h2 className="pc-section-title">نمای کلی دارایی</h2>
-          <Facts rows={[["مانده فعلی",wallet?formatToman(selected.balance_toman):product?(asset==="gb"?formatGb(product.credit_gb):formatDays(product.credit_days)):"—"]]}/>
-          <Banner tone="ok">این تغییر در دفترکل مالی ثبت می‌شود.</Banner>
-        </section>
-      </div> : access ? <section className="pc-card space-y-3">
-        <h2 className="pc-section-title">وضعیت حساب</h2>
-        <Facts rows={[["دسترسی همکار",badge(selected)]]}/>
-        <Banner tone="warn">{selected.banned?"فقط اشتراک‌هایی باز می‌شوند که به‌خاطر مسدودی همکار بسته شده‌اند.":"مسدود کردن همکار، اشتراک‌های باز او را هم می‌بندد."}</Banner>
-        <div className="flex gap-2"><Button tone={selected.banned?"primary":"danger"} onClick={()=>setConfirmation("access")}>
-          {selected.banned?"رفع مسدودیت همکار":"مسدود کردن همکار"}</Button><ActionLink href={base} secondary>انصراف</ActionLink></div>
-      </section> : <>
-        <div className="pc-grid-two">
-          <Wallet amount={selected.balance_toman}/>
-          <section className="pc-card"><h2 className="pc-section-title">اطلاعات حساب</h2>
-            <Facts rows={[["نام کاربری",<bdi dir="ltr">{selected.username}</bdi>],["وضعیت",badge(selected)]]}/></section>
-        </div>
-        <section className="pc-card">
-          <h2 className="pc-section-title">مدیریت حساب</h2>
-          <NavRow href={base+"/wallet"} icon="wallet" title="تعدیل موجودی" description="افزایش یا کاهش موجودی کیف پول"/>
-          <NavRow href={base+"/credits"} icon="product" title="اعتبار محصولات" description="مشاهده و تعدیل اعتبار حجم و روز"/>
-          <NavRow href={base+"/access"} icon="shield" title="مدیریت دسترسی همکار"/>
-        </section>
-      </>}
-
-      {confirmation && <Modal title={confirmation==="balance"?"تأیید تعدیل":selected.banned?"رفع مسدودیت همکار":"مسدود کردن همکار"}
-        error={error} onClose={()=>{if(!pending)setConfirmation(null);}}>
-        <div className="space-y-4">
-          {confirmation==="balance" ? <Facts rows={[
-            ["همکار",<bdi dir="ltr">{selected.username}</bdi>],
-            ["تغییر ثبت‌شده",Number.isFinite(Number(amount))?<bdi>{formatAmount(kind,amount)}</bdi>:amount],
-            ...(wallet?[]:[[ "محصول",product?.name||"—"] as [string,string]]),
-          ]}/> : <Banner tone="warn">{selected.banned?"فقط اشتراک‌هایی باز می‌شوند که به‌خاطر مسدودی همکار بسته شده‌اند.":"این کار اشتراک‌های باز همکار را هم می‌بندد."}</Banner>}
-          <div className="flex gap-2"><Button disabled={pending} tone={confirmation==="access"&&!selected.banned?"danger":"primary"}
-            onClick={confirmation==="balance"?adjust:changeAccess}>{pending?"در حال ثبت…":confirmation==="balance"?"تأیید و اعمال تعدیل":selected.banned?"رفع مسدودیت":"مسدود کردن"}</Button>
-            <Button tone="ghost" disabled={pending} onClick={()=>setConfirmation(null)}>انصراف</Button></div>
-        </div>
-      </Modal>}
+    <PageHead title="همکاران" description="اطلاعات، دسترسی و حساب مالی همکاران" action={<ActionLink href={root+"/new"+suffix} icon="plus">همکار جدید</ActionLink>}/>
+    <form className="pc-card flex flex-wrap items-end gap-3" role="search" onSubmit={e=>{e.preventDefault();visit(draft.trim(),status);}}>
+      <div className="grow min-w-0"><Field label="جست‌وجوی همکار"><input className={inputClass} placeholder="نام یا نام کاربری" value={draft} onChange={e=>setDraft(e.target.value)}/></Field></div>
+      <Field label="وضعیت"><select className={inputClass} value={status} onChange={e=>visit(q,e.target.value)}><option value="all">همه</option><option value="active">فعال</option><option value="paused">فروش متوقف</option><option value="banned">حساب مسدود</option></select></Field>
+      <Button type="submit" tone="ghost">جست‌وجو</Button>
+      {(q||status!=="all")&&<Button tone="ghost" onClick={()=>{setDraft("");visit("","all");}}>پاک‌کردن</Button>}
+    </form>
+    {error?<Banner>{error}</Banner>:items===null?<ManagementLoading label="در حال دریافت همکاران…"/>:<>
+      <ResponsiveTable label="همکاران" icon="user" columns={["همکار","موجودی کیف پول","اشتراک‌ها","وضعیت","مدیریت"]} empty={q||status!=="all"?"همکاری مطابق فیلتر پیدا نشد.":"هنوز همکاری ثبت نشده است."}
+        rows={result.rows.map(p=>{
+          const name=<div>{p.display_name&&<strong>{p.display_name}</strong>}<div><bdi dir="ltr">{p.username}</bdi></div><small className="pc-quiet">شناسهٔ {formatInt(p.id)}</small></div>;
+          const badge=<><PartnerBadge partner={p}/>{p.banned&&p.sales_suspended&&<Badge tone="warn">فروش متوقف</Badge>}</>;
+          const action=<ActionLink href={root+"/"+p.id+suffix} secondary>مدیریت</ActionLink>;
+          return {id:p.id,title:name,summary:<><Money value={p.balance_toman}/>{p.subscription_count!=null&&<> · {formatInt(p.subscription_count)} اشتراک</>}</>,aside:badge,action,
+            cells:[name,<Money value={p.balance_toman}/>,p.subscription_count==null?"—":formatInt(p.subscription_count),badge,action]};
+        })}/>
+      <Pagination current={result.current} pages={result.pages} total={filtered.length} onChange={p=>visit(q,status,p)}/>
     </>}
   </div>;
+}
+
+function CreatePartner(){
+  const router=useRouter(),params=useSearchParams();
+  const suffix=querySuffix(partnerContext(params));
+  const [username,setUsername]=useState("");
+  const [displayName,setDisplayName]=useState("");
+  const [password,setPassword]=useState("");
+  const [error,setError]=useState("");
+  const [pending,setPending]=useState(false);
+  const inFlight=useRef(false);
+  async function save(e:FormEvent){
+    e.preventDefault();if(inFlight.current)return;
+    inFlight.current=true;setPending(true);setError("");
+    try{
+      const result=await api<ManagedPartner>(root,{method:"POST",body:{username,password,display_name:displayName.trim()||null}});
+      setPassword("");router.push(root+"/"+result.id+suffix);
+    }catch(err){setError(err instanceof Error?err.message:"ساخت همکار ناموفق بود.");}
+    finally{inFlight.current=false;setPending(false);}
+  }
+  return <div className="space-y-4">
+    <PageHead title="همکار جدید" back={{href:root+suffix,label:"همکاران"}}/>
+    <form className="pc-card pc-form-card max-w-2xl" onSubmit={save}>
+      <h2 className="pc-section-title">اطلاعات حساب</h2>
+      <Field label="نام کاربری"><input className={inputClass} dir="ltr" autoComplete="off" required pattern={partnerPattern} value={username} onChange={e=>setUsername(e.target.value)}/></Field>
+      <p className="pc-quiet">۳ تا ۶۴ نویسه از حروف انگلیسی، عدد، زیرخط، نقطه و خط تیره</p>
+      {error&&<Banner>{error}</Banner>}
+      <Field label="نام نمایشی (اختیاری)"><input className={inputClass} value={displayName} onChange={e=>setDisplayName(e.target.value)}/></Field>
+      <Field label="رمز اولیه (حداقل ۸ نویسه)"><input className={inputClass} type="password" dir="ltr" autoComplete="new-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} required/></Field>
+      <div className="flex flex-wrap gap-2"><Button disabled={pending} type="submit">{pending?"در حال ثبت…":"ساخت همکار"}</Button><ActionLink secondary href={root+suffix}>انصراف</ActionLink></div>
+    </form>
+  </div>;
+}
+
+function CreditRows({items,base,context}:{items:PartnerProductCredit[];base:string;context:URLSearchParams}){
+  return <ResponsiveTable label="اعتبار محصولات" icon="product" columns={["محصول","اعتبار حجم","اعتبار روز","وضعیت","تعدیل"]} empty="اعتبار محصولی برای نمایش وجود ندارد." rows={items.map(p=>{
+    const args=new URLSearchParams(context);args.set("product",String(p.id));
+    const action=<ActionLink secondary href={base+"/credits/adjust"+querySuffix(args)}>تعدیل اعتبار</ActionLink>;
+    const gb=<FinancialValue>{formatGb(p.credit_gb)}</FinancialValue>,days=<FinancialValue>{formatDays(p.credit_days)}</FinancialValue>;
+    const badge=<ProductBadge product={p}/>;
+    return {id:p.id,title:p.name,summary:<>{gb} · {days}</>,aside:badge,action,cells:[p.name,gb,days,badge,action]};
+  })}/>;
+}
+
+function PartnerSubscriptions({partnerId,context,initialQuery,initialPage}:{partnerId:number;context:URLSearchParams;initialQuery:string;initialPage:number}){
+  const [query,setQuery]=useState(initialQuery),[draft,setDraft]=useState(initialQuery);
+  const [page,setPage]=useState(Math.max(1,initialPage||1));
+  const [data,setData]=useState<{items:SubscriptionRow[];total:number}|null>(null);
+  const [error,setError]=useState("");
+  const size=12;
+  useEffect(()=>{
+    let alive=true;setData(null);setError("");
+    const args=new URLSearchParams({partner_id:String(partnerId),q:query,limit:String(size),offset:String((page-1)*size)});
+    api<{items:SubscriptionRow[];total:number}>("/admin/subscriptions?"+args).then(res=>{if(alive)setData(res);}).catch(err=>{if(alive)setError(err.message);});
+    return()=>{alive=false;};
+  },[partnerId,query,page]);
+  function submit(e:FormEvent){e.preventDefault();setQuery(draft.trim());setPage(1);}
+  return <div className="space-y-4">
+    <form className="pc-card flex flex-wrap items-end gap-3" role="search" onSubmit={submit}>
+      <div className="grow min-w-0"><Field label="جست‌وجوی اشتراک‌های همکار"><input className={inputClass} dir="ltr" value={draft} onChange={e=>setDraft(e.target.value)}/></Field></div>
+      <Button type="submit" tone="ghost">جست‌وجو</Button>
+      {query&&<Button tone="ghost" onClick={()=>{setDraft("");setQuery("");setPage(1);}}>پاک‌کردن</Button>}
+    </form>
+    {error?<Banner>{error}</Banner>:!data?<ManagementLoading label="در حال دریافت اشتراک‌های همکار…"/>:<>
+      <ResponsiveTable label="اشتراک‌های همکار" icon="layers" columns={["نام کاربری","محصول","سقف حجم","پایان","وضعیت","جزئیات"]} rows={data.items.map(row=>{
+        const params=new URLSearchParams(context);params.set("from_partner",String(partnerId));if(query)params.set("sub_q",query);if(page!==1)params.set("sub_page",String(page));
+        const action=<ActionLink href={"/admin/subscriptions/"+row.id+querySuffix(params)} secondary>جزئیات</ActionLink>;
+        const badge=<Badge tone={row.status==="active"?"ok":row.status==="expired"?"warn":"bad"}>{STATUS_LABEL[row.status]||row.status}</Badge>;
+        const title=<bdi dir="ltr">{row.username}</bdi>;
+        return {id:row.id,title,summary:<>{row.product_name||"—"} · {formatDays(row.days_left)}</>,aside:badge,action,cells:[title,row.product_name||"—",formatGb(row.traffic_cap_gb),formatDate(row.expired_jalali),badge,action]};
+      })} empty={query?"اشتراکی با این نام پیدا نشد.":"این همکار اشتراکی ندارد."}/>
+      <Pagination current={page} pages={Math.max(1,Math.ceil(data.total/size))} total={data.total} onChange={setPage}/>
+    </>}
+  </div>;
+}
+
+function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSubPage}:{initial:PartnerDetail;context:URLSearchParams;initialTab:string;initialSubQuery:string;initialSubPage:number}){
+  const [selected,setSelected]=useState(initial);
+  const [profile,setProfile]=useState({username:initial.username,display_name:initial.display_name||"",admin_note:initial.admin_note||""});
+  const [tab,setTab]=useState(tabs.some(t=>t.id===initialTab)?initialTab:"profile");
+  const [error,setError]=useState("");
+  const [notice,setNotice]=useState("");
+  const [pending,setPending]=useState(false);
+  const [confirm,setConfirm]=useState<"sales"|"ban"|null>(null);
+  const locked=useRef(false);
+  const base=root+"/"+selected.id,suffix=querySuffix(context);
+  async function mutation(action:()=>Promise<void>){
+    if(locked.current)return;
+    locked.current=true;setPending(true);setError("");setNotice("");
+    try{await action();}
+    catch(err){setError(err instanceof Error?err.message:"عملیات ناموفق بود.");}
+    finally{locked.current=false;setPending(false);}
+  }
+  function saveProfile(e:FormEvent){
+    e.preventDefault();
+    void mutation(async()=>{
+      const saved=await api<PartnerDetail>(base,{method:"PATCH",body:{username:profile.username,display_name:profile.display_name.trim()||null,admin_note:profile.admin_note.trim()||null,version:selected.version}});
+      setSelected(saved);setProfile({username:saved.username,display_name:saved.display_name||"",admin_note:saved.admin_note||""});setNotice("مشخصات همکار ذخیره شد.");
+    });
+  }
+  function changeState(){
+    if(confirm==="sales")void mutation(async()=>{
+      const saved=await api<PartnerDetail>(base,{method:"PATCH",body:{version:selected.version,sales_suspended:!selected.sales_suspended}});
+      setSelected(saved);setConfirm(null);setNotice("وضعیت فروش تغییر کرد.");
+    });
+    else if(confirm==="ban")void mutation(async()=>{
+      await api(base+(selected.banned?"/unban":"/ban"),{method:"POST"});
+      setConfirm(null);setNotice("وضعیت مسدودی حساب تغییر کرد.");
+      try{setSelected(await api<PartnerDetail>(base));}
+      catch{setError("وضعیت حساب تغییر کرد اما بارگیری مجدد ممکن نشد. صفحه را دوباره باز کنید.");}
+    });
+  }
+  function relationSaved(productId:number,relation:PartnerProductRelation){
+    setSelected(old=>({...old,credits:old.credits.map(p=>p.id===productId?{...p,relation}:p)}));
+  }
+  const allowed=selected.credits.filter(p=>p.relation?.effective_purchase_allowed).length;
+  return <div className="space-y-4">
+    <PageHead title={selected.display_name||selected.username} description="مدیریت همکار" back={{href:root+suffix,label:"همکاران"}}/>
+    <div className="pc-identity flex-wrap">
+      <span className="pc-avatar">{(selected.display_name||selected.username)[0]?.toUpperCase()}</span>
+      <div className="min-w-0"><bdi dir="ltr" className="break-all font-bold">{selected.username}</bdi><div className="pc-quiet">شناسهٔ {formatInt(selected.id)}</div></div>
+      <div className="ms-auto flex items-center flex-wrap gap-2"><PartnerBadge partner={selected}/>{selected.banned&&selected.sales_suspended&&<Badge tone="warn">فروش متوقف</Badge>}<Button tone="ghost" disabled={pending} onClick={()=>setConfirm("sales")}>{selected.sales_suspended?"ازسرگیری فروش":"تعلیق فروش"}</Button></div>
+    </div>
+    <div className="pc-card grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div><p className="pc-quiet">موجودی تومان</p><strong><Money value={selected.balance_toman}/></strong></div>
+      <div><p className="pc-quiet">تعداد اشتراک‌ها</p><strong>{selected.subscription_count==null?"—":formatInt(selected.subscription_count)}</strong></div>
+      <div><p className="pc-quiet">دسترسی خرید محصولات</p><strong>{formatInt(allowed)} محصول</strong></div>
+    </div>
+    <FluidTabs items={tabs} value={tab} onChange={setTab}/>
+    {error&&!confirm&&<Banner>{error}</Banner>}{notice&&<Banner tone="ok">{notice}</Banner>}
+    <div hidden={tab!=="profile"} role="tabpanel" aria-label="مشخصات">
+      <div className="pc-grid-two">
+        <form className="pc-card pc-form-card" onSubmit={saveProfile}>
+          <h2 className="pc-section-title">اطلاعات همکار</h2>
+          <Field label="نام کاربری"><input className={inputClass} dir="ltr" required pattern={partnerPattern} value={profile.username} onChange={e=>setProfile({...profile,username:e.target.value})}/></Field>
+          <Field label="نام نمایشی (اختیاری)"><input className={inputClass} value={profile.display_name} onChange={e=>setProfile({...profile,display_name:e.target.value})}/></Field>
+          <Field label="یادداشت خصوصی مدیر"><textarea className={inputClass} rows={4} value={profile.admin_note} onChange={e=>setProfile({...profile,admin_note:e.target.value})}/></Field>
+          <p className="pc-quiet">این یادداشت فقط برای مدیر نمایش داده می‌شود.</p>
+          <Button type="submit" disabled={pending}>ذخیرهٔ مشخصات</Button>
+        </form>
+        <section className="pc-card space-y-4">
+          <h2 className="pc-section-title">اطلاعات حساب</h2>
+          <Facts rows={[["تاریخ عضویت",formatDate(selected.created_jalali)],["وضعیت فروش",selected.sales_suspended?"متوقف":"فعال"],["وضعیت حساب",selected.banned?"مسدود":"فعال"]]}/>
+          <div className="space-y-2">
+            <h3 className="font-bold text-sm">مسدودی حساب</h3>
+            <p className="pc-quiet">{selected.banned?"رفع مسدودی فقط اشتراک‌هایی را باز می‌کند که به دلیل مسدودی همکار متوقف شده‌اند.":"مسدودی حساب ورود همکار و اشتراک‌های باز او را می‌بندد. این اقدام با تعلیق فروش متفاوت است."}</p>
+            <Button tone={selected.banned?"ghost":"danger"} disabled={pending} onClick={()=>setConfirm("ban")}>{selected.banned?"رفع مسدودی حساب":"مسدود کردن حساب"}</Button>
+          </div>
+        </section>
+      </div>
+    </div>
+    <div hidden={tab!=="products"} role="tabpanel" aria-label="محصولات و تعرفه‌ها">
+      <PrivacyGate><div className="space-y-4">
+        <section className="pc-card space-y-2"><h2 className="pc-section-title">محصولات و تعرفه‌ها</h2><p className="pc-quiet">نرخ خالی یعنی ارث‌بری نرخ پایه؛ نرخ صفر معتبر است. دسترسی خرید اشتراک جدید از همین رابطه در صفحهٔ محصول نیز ویرایش می‌شود و لغو آن اشتراک‌ها و اعتبارهای پیشین را حذف نمی‌کند.</p></section>
+        {!selected.credits.length?<p className="pc-card pc-quiet">محصولی ثبت نشده است.</p>:<div className="pc-grid-two">{selected.credits.map(p=>p.relation?<RelationEditor key={p.id} productId={p.id} relation={p.relation} onSaved={r=>relationSaved(p.id,r)} title={<>{p.name} <ProductBadge product={p}/></>}/>:<section className="pc-card" key={p.id}><strong>{p.name}</strong><Banner>اطلاعات رابطه قابل دریافت نیست.</Banner></section>)}</div>}
+      </div></PrivacyGate>
+    </div>
+    <div hidden={tab!=="finance"} role="tabpanel" aria-label="حساب مالی" className="space-y-4">
+      <div className="pc-grid-two"><Wallet amount={selected.balance_toman}/><section className="pc-card space-y-3"><h2 className="pc-section-title">مدیریت دارایی</h2><p className="pc-quiet">کیف پول تومان و اعتبار مربوط به هر محصول مستقل هستند؛ تعدیل با پیش‌فاکتور و تأیید ثبت می‌شود.</p><ActionLink href={base+"/wallet"+suffix}>تعدیل موجودی تومان</ActionLink></section></div>
+      <CreditRows items={selected.credits} base={base} context={context}/>
+      <LedgerPage scope="admin" partnerId={selected.id} embedded/>
+    </div>
+    <div hidden={tab!=="subscriptions"} role="tabpanel" aria-label="اشتراک‌ها"><PartnerSubscriptions partnerId={selected.id} context={context} initialQuery={initialSubQuery} initialPage={initialSubPage}/></div>
+    <div hidden={tab!=="security"} role="tabpanel" aria-label="امنیت و نشست‌ها"><PartnerSecurity partnerId={selected.id}/></div>
+    {confirm&&<Modal title={confirm==="sales"?(selected.sales_suspended?"ازسرگیری فروش":"تعلیق فروش"):(selected.banned?"رفع مسدودی حساب":"مسدودی حساب")} error={error} onClose={()=>{if(!pending)setConfirm(null);}}>
+      <Banner tone="warn">{confirm==="sales"?(selected.sales_suspended?"خریدهای جدید دوباره طبق مجوزها و دسترسی محصولات قابل انجام خواهند بود.":"ساخت، افزایش، تمدید و خرید جدید با تومان یا اعتبار محصول متوقف می‌شود. سرویس مشتریان قطع نمی‌شود و مدیریت غیرخریدی طبق مجوزها باقی می‌ماند."):(selected.banned?"فقط اشتراک‌هایی باز می‌شوند که به‌خاطر مسدودی همکار بسته شده‌اند.":"مسدودی حساب ورود همکار و اشتراک‌های باز او را می‌بندد.")}</Banner>
+      <div className="mt-4 flex gap-2 flex-wrap"><Button disabled={pending} tone={confirm==="ban"&&!selected.banned?"danger":"primary"} onClick={changeState}>{pending?"در حال ثبت…":"تأیید"}</Button><Button disabled={pending} tone="ghost" onClick={()=>setConfirm(null)}>انصراف</Button></div>
+    </Modal>}
+  </div>;
+}
+
+type Asset="toman"|"gb"|"days";
+type AdjustRequest={asset:Asset;amount:string;product_id:number|null};
+type AdjustQuote={asset:Asset;product_id:number|null;before:string;amount:string;after:string;consent_token:string};
+function exactAsset(asset:Asset,value:string|number){
+  return asset==="gb"?faDigits(value)+" گیگ":asset==="days"?formatDays(value):formatToman(value);
+}
+function Adjustment({initial,context,wallet,initialProduct}:{initial:PartnerDetail;context:URLSearchParams;wallet:boolean;initialProduct:number}){
+  const [selected,setSelected]=useState(initial);
+  const [asset,setAsset]=useState<"gb"|"days">("gb");
+  const [amount,setAmount]=useState("");
+  const [productId,setProductId]=useState(initial.credits.some(p=>p.id===initialProduct)?initialProduct:initial.credits[0]?.id||0);
+  const [review,setReview]=useState<{body:AdjustRequest;quote:AdjustQuote}|null>(null);
+  const [reviewSession]=useState(sessionToken);
+  const [error,setError]=useState("");
+  const [notice,setNotice]=useState("");
+  const [pending,setPending]=useState(false);
+  const [followUp,setFollowUp]=useState(false);
+  const inFlight=useRef(false);
+  const {privacy}=usePreferences();
+  const base=root+"/"+selected.id;
+  const financeContext=new URLSearchParams(context);financeContext.set("tab","finance");
+  const back=base+querySuffix(financeContext);
+  const kind:Asset=wallet?"toman":asset;
+  const product=selected.credits.find(p=>p.id===productId);
+  async function quote(e:FormEvent){
+    e.preventDefault();if(inFlight.current||privacy||!amount.trim()||(!wallet&&!productId))return;
+    inFlight.current=true;setPending(true);setError("");setNotice("");setFollowUp(false);
+    const body:AdjustRequest={asset:kind,amount:amount.trim(),product_id:wallet?null:productId};
+    try{const quote=await api<AdjustQuote>(base+"/adjust/quote",{method:"POST",body,reviewSession});setReview({body,quote});}
+    catch(err){setError(err instanceof Error?err.message:"پیش‌فاکتور تعدیل دریافت نشد.");}
+    finally{inFlight.current=false;setPending(false);}
+  }
+  async function commit(){
+    if(!review||inFlight.current||privacy||!review.quote.consent_token)return;
+    inFlight.current=true;setPending(true);setError("");
+    try{
+      const result=await api<Pick<PartnerDetail,"id"|"balance_toman"|"credits">>(base+"/adjust",{method:"POST",body:{...review.body,consent_token:review.quote.consent_token},reviewSession});
+      setSelected(current=>({...current,...result}));setAmount("");setReview(null);setFollowUp(false);setNotice("تعدیل با موفقیت در دفترکل ثبت شد.");
+    }catch(err){
+      setError(err instanceof Error?err.message:"ثبت تعدیل ناموفق بود.");
+      if(err instanceof ApiError&&err.code==="financial_consent"){setReview(null);setFollowUp(false);}
+      else if(err instanceof ApiError&&(err.status===0||err.code==="operation_status"))setFollowUp(true);
+    }finally{inFlight.current=false;setPending(false);}
+  }
+  const current=wallet?selected.balance_toman:product?(asset==="gb"?product.credit_gb:product.credit_days):null;
+  return <div className="space-y-4">
+    <PageHead title={wallet?"تعدیل موجودی تومان":"تعدیل اعتبار محصول"} back={{href:back,label:"حساب مالی همکار"}}/>
+    {error&&!review&&<Banner>{error}</Banner>}{notice&&<Banner tone="ok">{notice}</Banner>}
+    <PrivacyGate><div className="pc-grid-two">
+      <form className="pc-card pc-form-card" onSubmit={quote}>
+        <h2 className="pc-section-title">تعدیل دارایی</h2>
+        {!wallet?<><Field label="نوع دارایی"><select className={inputClass} value={asset} onChange={e=>setAsset(e.target.value as typeof asset)}><option value="gb">اعتبار حجم محصول</option><option value="days">اعتبار روز محصول</option></select></Field>
+          <Field label="محصول"><select className={inputClass} required value={productId} onChange={e=>setProductId(Number(e.target.value))}><option value={0} disabled>انتخاب محصول</option>{selected.credits.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></Field></>:<Facts rows={[["نوع دارایی","تومان سراسری"]]}/>}
+        <Field label="مقدار تعدیل (منفی برای کسر)"><input className={inputClass+" pc-financial-input"} dir="ltr" type="number" step={kind==="gb"?"0.000001":"1"} required value={amount} onChange={e=>setAmount(e.target.value)}/></Field>
+        <div className="flex gap-2 flex-wrap"><Button type="submit" disabled={pending||privacy||(!wallet&&!productId)}>{pending?"در حال بررسی…":"دریافت پیش‌فاکتور"}</Button><ActionLink secondary href={back}>بازگشت</ActionLink></div>
+      </form>
+      <section className="pc-card space-y-3"><h2 className="pc-section-title">ماندهٔ فعلی</h2><Facts rows={[["همکار",<bdi dir="ltr">{selected.username}</bdi>],["مانده فعلی",<FinancialValue>{current==null?"—":exactAsset(kind,current)}</FinancialValue>]]}/><Banner tone="warn">تغییر فقط پس از تأیید پیش‌فاکتور در دفترکل ثبت می‌شود.</Banner></section>
+    </div></PrivacyGate>
+    {review&&<Modal title="تأیید تعدیل" error={error} onClose={()=>{if(!pending&&!followUp)setReview(null);}}>
+      <div className="space-y-4">
+        <Facts rows={[["همکار",<bdi dir="ltr">{selected.username}</bdi>],...(!wallet?[["محصول",product?.name||"—"] as [string,string]]:[]),["مانده پیش از تغییر",<FinancialValue>{exactAsset(review.quote.asset,review.quote.before)}</FinancialValue>],["مقدار تعدیل",<FinancialValue>{formatAmount(review.quote.asset,review.quote.amount)}</FinancialValue>],["مانده پس از تغییر",<FinancialValue>{exactAsset(review.quote.asset,review.quote.after)}</FinancialValue>]]}/>
+        {privacy&&<Button onClick={()=>setReview(null)}>بازگشت برای نمایش مبلغ دقیق</Button>}
+        <div className="flex gap-2 flex-wrap"><Button disabled={pending||privacy} onClick={commit}>{pending?"در حال ثبت…":followUp?"پیگیری همان تعدیل":"تأیید و ثبت تعدیل"}</Button><Button tone="ghost" disabled={pending||followUp} onClick={()=>setReview(null)}>انصراف</Button></div>
+      </div>
+    </Modal>}
+  </div>;
+}
+
+function DetailRoute({id}:{id:string}){
+  const params=useSearchParams(),pathname=usePathname(),base=root+"/"+id;
+  const context=partnerContext(params);
+  const wallet=pathname===base+"/wallet",adjust=pathname===base+"/credits/adjust";
+  const initialTab=pathname===base+"/credits"?"finance":pathname===base+"/access"?"profile":params.get("tab")||"profile";
+  const [data,setData]=useState<PartnerDetail|null>(null);
+  const [error,setError]=useState("");
+  useEffect(()=>{
+    let alive=true;setError("");setData(null);
+    api<PartnerDetail>(base).then(row=>{if(alive)setData(row);}).catch(err=>{if(alive)setError(err.message);});
+    return()=>{alive=false;};
+  },[base]);
+  if(!data)return <div className="space-y-4"><PageHead title="همکار" back={{href:root+querySuffix(context),label:"همکاران"}}/>{error?<Banner>{error}</Banner>:<ManagementLoading label="در حال دریافت حساب…"/>}</div>;
+  return wallet||adjust?<Adjustment key={base+pathname} initial={data} context={context} wallet={wallet} initialProduct={Number(params.get("product"))}/>:
+    <PartnerDetailForm key={base} initial={data} context={context} initialTab={initialTab} initialSubQuery={params.get("sub_q")||""} initialSubPage={Number(params.get("sub_page")||"1")}/>;
+}
+export default function PartnersPage(){
+  const params=useParams<{id?:string}>(),pathname=usePathname();
+  return <Suspense fallback={<ManagementLoading label="در حال بارگیری…"/>}>{pathname===root+"/new"?<CreatePartner/>:params.id?<DetailRoute id={params.id}/>:<PartnersIndex/>}</Suspense>;
 }

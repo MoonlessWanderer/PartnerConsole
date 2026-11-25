@@ -2,8 +2,10 @@
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { ActivityTimeline } from "@/components/FinancialActivity";
+import { SubscriptionFilters, subscriptionQuery } from "@/components/SubscriptionFilters";
 import { api } from "@/lib/api";
-import { STATUS_LABEL, formatDate, formatDays, formatGb } from "@/lib/format";
+import { STATUS_LABEL, formatDate, formatDays, formatGb, formatInt } from "@/lib/format";
 import type { SubscriptionRow } from "@/lib/types";
 import { Badge, Banner, Button, inputClass } from "@/components/ui";
 import { ActionLink, Facts, PageHead, ResponsiveTable } from "@/components/Design";
@@ -17,21 +19,31 @@ function badge(row: SubscriptionRow) {
 
 function Index() {
   const router=useRouter();
-  const query=(useSearchParams().get("q")||"");
+  const params=useSearchParams();
+  const query=params.get("q")||"";
+  const listQuery=subscriptionQuery(new URLSearchParams(params.toString()),true).toString();
+  const rawOffset=Number(params.get("offset")||0);
+  const offset=Number.isSafeInteger(rawOffset)&&rawOffset>=0?rawOffset:0;
+  const pageSize=50;
+  const [total,setTotal]=useState<number|null>(null);
   const [draft,setDraft]=useState(query);
   const [items,setItems]=useState<SubscriptionRow[]|null>(null);
   const [error,setError]=useState("");
   useEffect(()=>setDraft(query),[query]);
   useEffect(()=>{
     let active=true;
-    setItems(null);setError("");
-    api<{items:SubscriptionRow[]}>(root+"?q="+encodeURIComponent(query)).then(data=>{if(active)setItems(data.items);})
+    setItems(null);setTotal(null);setError("");
+    const apiParams=new URLSearchParams(listQuery);apiParams.set("limit",String(pageSize));apiParams.set("offset",String(offset));
+    api<{items:SubscriptionRow[];total:number}>(root+"?"+apiParams.toString()).then(data=>{if(active){setItems(data.items);setTotal(data.total);}})
       .catch(err=>{if(active)setError(err.message);});
     return ()=>{active=false;};
-  },[query]);
+  },[listQuery,offset]);
   function visit(q:string) {
-    router.replace(q?root+"?"+new URLSearchParams({q}):root,{scroll:false});
+    const next=new URLSearchParams(listQuery);next.delete("offset");if(q)next.set("q",q);else next.delete("q");
+    setFilter(next);
   }
+  function setFilter(next:URLSearchParams){router.replace(next.size?root+"?"+next.toString():root,{scroll:false});}
+  function page(value:number){const next=new URLSearchParams(listQuery);if(value>0)next.set("offset",String(value));else next.delete("offset");setFilter(next);}
   return <div className="space-y-4">
     <PageHead title="اشتراک‌ها" description="مشاهده و مدیریت دسترسی اشتراک‌ها" />
     <form className="pc-card flex flex-wrap gap-2" role="search" onSubmit={event=>{event.preventDefault();visit(draft.trim());}}>
@@ -39,31 +51,39 @@ function Index() {
       <Button type="submit" tone="ghost"><Icon name="search"/>جست‌وجو</Button>
       {draft && <Button tone="ghost" onClick={()=>{setDraft("");visit("");}}>پاک‌کردن</Button>}
     </form>
+    <div className="pc-card"><SubscriptionFilters role="admin" query={listQuery} onChange={setFilter}/></div>
+    {total!=null&&<p role="status" className="pc-quiet">{formatInt(total)} اشتراک</p>}
     {error ? <Banner>{error}</Banner> : !items ? <p role="status" className="pc-card">در حال بارگیری…</p> :
-      <ResponsiveTable label="اشتراک‌ها" icon="layers" columns={["نام کاربری","همکار","محصول","سقف حجم","انقضا","مانده روز","وضعیت","جزئیات"]}
+      <ResponsiveTable label="اشتراک‌ها" icon="layers" columns={["نام کاربری","همکار","محصول","مصرف / سقف حجم","انقضا","مانده روز","وضعیت","جزئیات"]}
         empty={query?"اشتراکی با این نام کاربری پیدا نشد.":"اشتراکی نیست."} rows={items.map(row=>{
           const name=<bdi dir="ltr">{row.username}</bdi>;
           const status=badge(row);
-          const action=<ActionLink href={root+"/"+row.id+(query?"?"+new URLSearchParams({q:query}):"")} secondary>جزئیات</ActionLink>;
-          return {id:row.id,cells:[name,<bdi dir="ltr">{row.partner_username}</bdi>,row.product_name,formatGb(row.traffic_cap_gb),<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>,formatDays(row.days_left),status,action],
+          const action=<ActionLink href={root+"/"+row.id+(listQuery?"?"+new URLSearchParams({listQuery}):"")} secondary>جزئیات</ActionLink>;
+          return {id:row.id,cells:[name,<bdi dir="ltr">{row.partner_username}</bdi>,row.product_name,<>{row.used_gb==null?"نامشخص":formatGb(row.used_gb)} / {formatGb(row.traffic_cap_gb)}</>,<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>,formatDays(row.days_left),status,action],
             title:name,summary:<>{row.product_name} · {formatDays(row.days_left)}</>,aside:status,action};
         })}/>}
+    {total!=null&&total>pageSize&&<nav className="flex items-center gap-2" aria-label="صفحه‌بندی اشتراک‌ها"><Button tone="ghost" disabled={offset===0} onClick={()=>page(Math.max(0,offset-pageSize))}>صفحه قبل</Button><Button tone="ghost" disabled={offset+pageSize>=total} onClick={()=>page(offset+pageSize)}>صفحه بعد</Button></nav>}
   </div>;
 }
 
 function Detail({ id }: { id:string }) {
-  const query=useSearchParams().get("q");
-  const back=query?root+"?"+new URLSearchParams({q:query}):root;
+  const params=useSearchParams();
+  const query=subscriptionQuery(new URLSearchParams(params.get("listQuery")||params.toString()),true).toString();
+  const fromPartner=params.get("from_partner");
+  const back=fromPartner&&/^\d+$/.test(fromPartner)?`/admin/partners/${fromPartner}?${new URLSearchParams({tab:"subscriptions",sub_q:params.get("sub_q")||"",sub_page:params.get("sub_page")||""})}`:query?root+"?"+query:root;
   const route=root+"/"+id;
   const [row,setRow]=useState<SubscriptionRow|null>(null);
   const [error,setError]=useState("");
   const [note,setNote]=useState("");
+  const [customerNote,setCustomerNote]=useState("");
+  const [editNote,setEditNote]=useState(false);
+  const [copied,setCopied]=useState("");
   const [confirm,setConfirm]=useState(false);
   const [pending,setPending]=useState(false);
   const inFlight=useRef(false);
   useEffect(()=>{
     let active=true;
-    api<SubscriptionRow>(route).then(data=>{if(active)setRow(data);}).catch(err=>{if(active)setError(err.message);});
+    api<SubscriptionRow>(route).then(data=>{if(active){setRow(data);setCustomerNote(data.note||"");}}).catch(err=>{if(active)setError(err.message);});
     return ()=>{active=false;};
   },[route]);
 
@@ -79,22 +99,28 @@ function Detail({ id }: { id:string }) {
     finally { inFlight.current=false;setPending(false); }
   }
 
-  async function copy() {
-    if(!row?.subscribe_url) return;
+  async function copy(value:string|null|undefined) {
+    if(!value) return;
     setError(""); setNote("");
-    try { await navigator.clipboard.writeText(row.subscribe_url);setNote("لینک کپی شد."); }
+    try { await navigator.clipboard.writeText(value);setCopied(value);window.setTimeout(()=>setCopied(old=>old===value?"":old),1800);setNote("کپی شد."); }
     catch { setError("کپی لینک ممکن نشد."); }
   }
 
+  async function saveCustomerNote(){
+    if(!row||inFlight.current)return;
+    inFlight.current=true;setPending(true);setError("");
+    try{const updated=await api<SubscriptionRow>(route+"/note",{method:"POST",body:{note:customerNote}});setRow(old=>old?{...old,note:updated.note}:old);setEditNote(false);setNote("یادداشت ذخیره شد.");}
+    catch(err){setError(err instanceof Error?err.message:"ذخیره ناموفق بود");}finally{inFlight.current=false;setPending(false);}
+  }
   const action=row?.banned?"رفع مسدودیت":"مسدود کردن اشتراک";
   const warning=row?.banned?"مسدودی این اشتراک برداشته می‌شود.":"با مسدود کردن، زمان اشتراک همچنان می‌گذرد.";
   const cap=Number(row?.traffic_cap_gb),used=row?.used_gb==null?null:Number(row.used_gb);
   return <div className="space-y-4">
-    <PageHead title="جزئیات اشتراک" back={{href:back,label:"اشتراک‌ها"}}/>
+    <PageHead title="جزئیات اشتراک" back={{href:back,label:fromPartner?"همکار":"اشتراک‌ها"}}/>
     {error&&!confirm&&<Banner>{error}</Banner>}
     {note&&<Banner tone="ok">{note}</Banner>}
     {!row ? !error&&<p role="status" className="pc-card">در حال بارگیری…</p> : <>
-      <div className="pc-identity"><IconTile name="layers"/><div><bdi dir="ltr" className="break-all font-bold">{row.username}</bdi><p className="pc-quiet">{row.product_name}</p></div><div className="ms-auto">{badge(row)}</div></div>
+      <div className="pc-identity"><IconTile name="layers"/><div><bdi dir="ltr" className="break-all font-bold">{row.username}</bdi><Button tone="ghost" onClick={()=>copy(row.username)} aria-label="کپی نام کاربری">{copied===row.username?"کپی شد":"کپی"}</Button><p className="pc-quiet">{row.product_name}</p></div><div className="ms-auto">{badge(row)}</div></div>
       <div className="pc-grid-two">
         <section className="pc-card"><h2 className="pc-section-title">مشخصات اشتراک</h2><Facts rows={[
           ["همکار",<bdi dir="ltr">{row.partner_username||"—"}</bdi>],["محصول",row.product_name||"—"],["پنل",row.panel_name||"—"],["سقف حجم",formatGb(row.traffic_cap_gb)],
@@ -103,8 +129,9 @@ function Detail({ id }: { id:string }) {
         <section className="pc-card space-y-3"><h2 className="pc-section-title">مصرف ترافیک</h2>
           {row.live_error ? <Banner>{row.live_error}</Banner> : <>
             {used!==null&&Number.isFinite(used)&&cap>0&&<progress className="pc-progress" value={Math.min(used,cap)} max={cap} aria-label="مصرف ترافیک"/>}
-            <Facts rows={[["مصرف",formatGb(row.used_gb)],["دانلود",formatGb(row.download_gb)],["آپلود",formatGb(row.upload_gb)]]}/>
-            {row.subscribe_url ? <div className="pc-copy-control"><input className={inputClass} dir="ltr" readOnly aria-label="لینک اشتراک" value={row.subscribe_url}/><Button tone="ghost" onClick={copy}><Icon name="copy"/>کپی</Button></div>:
+            {row.used_at_jalali&&<p className="pc-quiet">زمان دریافت: <bdi dir="ltr">{row.used_at_jalali}</bdi></p>}
+            <Facts rows={[["مصرف",formatGb(row.used_gb)],["حجم مانده",formatGb(used!==null&&cap>0?Math.max(0,cap-used):null)],["دانلود",formatGb(row.download_gb)],["آپلود",formatGb(row.upload_gb)]]}/>
+            {row.subscribe_url ? <div className="pc-copy-control"><input className={inputClass} dir="ltr" readOnly aria-label="لینک اشتراک" value={row.subscribe_url}/><Button tone="ghost" onClick={()=>copy(row.subscribe_url)}><Icon name="copy"/>{copied===row.subscribe_url?"کپی شد":"کپی"}</Button></div>:
              <span className="pc-quiet">لینک از پنل دریافت نشد.</span>}
           </>}
         </section>
@@ -112,8 +139,10 @@ function Detail({ id }: { id:string }) {
       <section className="pc-card space-y-3">
         <h2 className="pc-section-title">دسترسی اشتراک</h2>
         <Facts rows={[["وضعیت",badge(row)]]}/>
-        <Button tone={row.banned?"primary":"danger"} onClick={()=>setConfirm(true)}>{action}</Button>
+        <Button tone={row.banned?"primary":"danger"} disabled={row.blocked_by_partner_ban} onClick={()=>setConfirm(true)}>{action}</Button>
       </section>
+      <section className="pc-card space-y-3"><h2 className="pc-section-title">یادداشت مشتری</h2>{editNote?<><textarea className={inputClass+" w-full"} rows={3} maxLength={2000} value={customerNote} onChange={e=>setCustomerNote(e.target.value)} disabled={pending}/><Button disabled={pending} onClick={saveCustomerNote}>ذخیره یادداشت</Button><Button tone="ghost" disabled={pending} onClick={()=>{setCustomerNote(row.note||"");setEditNote(false);}}>انصراف</Button></>:<><p>{row.note||"یادداشتی ثبت نشده است."}</p><Button tone="ghost" onClick={()=>setEditNote(true)}>ویرایش یادداشت</Button></>}</section>
+      <ActivityTimeline scope="admin" subscriptionId={row.id}/>
       {confirm&&<Modal title={action} error={error} onClose={()=>{if(!pending)setConfirm(false);}}>
         <Banner tone="warn">{warning}</Banner>
         <div className="mt-4 flex gap-2"><Button disabled={pending} tone={row.banned?"primary":"danger"} onClick={changeAccess}>{pending?"در حال ثبت…":action}</Button>

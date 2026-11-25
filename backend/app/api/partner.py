@@ -2,28 +2,25 @@ from contextlib import nullcontext
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.deps import current_partner
 from app.core.deps import _bearer, get_db
 from app.core.errors import AppError, public_error
 from app.core.search import contains_text
 from app.core.security import (
-    check_password,
-    clear_login_failures,
-    create_token,
+    authenticate_account,
     decode_token,
-    ensure_login_allowed,
-    login_key,
     revoke_token,
 )
-from app.models import Partner, PartnerProductCredit, Product, Subscription, WalletLedger
+from app.models import Partner, PartnerProductCredit, PartnerProductPolicy, Product, Subscription, WalletLedger
 from app.schemas.dto import ChangeSubIn, ConfirmationIn, CreateSubIn, LoginIn, NoteIn, QuoteIn
 from app.services import consent
 from app.services.money_sync import drive_operation
 from app.services.billing import dec_str, qgb
 from app.services.panels import client_for_panel
 from app.services.present import present_ledger, present_live, present_product, present_subscription
+from app.services.product_policy import EffectivePolicy
 from app.services.subscriptions import (
     Actor,
     charge_view,
@@ -50,8 +47,11 @@ def _actor(partner: Partner) -> Actor:
 
 
 def _catalog(db: Session, partner_id: int) -> list[dict]:
+    partner = db.get(Partner, partner_id)
+    if partner is None:
+        raise AppError("همکار پیدا نشد", 404)
     products = (
-        db.execute(select(Product).options(joinedload(Product.panel)).order_by(Product.id))
+        db.execute(select(Product).options(joinedload(Product.panel), selectinload(Product.presets)).order_by(Product.id))
         .unique()
         .scalars()
         .all()
@@ -65,14 +65,22 @@ def _catalog(db: Session, partner_id: int) -> list[dict]:
     owned = set(
         db.scalars(select(Subscription.product_id).where(Subscription.partner_id == partner_id)).all()
     )
+    relations = {row.product_id: row for row in db.scalars(select(PartnerProductPolicy).where(
+        PartnerProductPolicy.partner_id == partner_id)).all()}
     items = []
     for product in products:
         credit = credits.get(product.id)
-        if not product.active and credit is None and product.id not in owned:
+        policy = EffectivePolicy(product, partner, relations.get(product.id))
+        if (not product.active or product.archived or not policy.purchase_allowed) and credit is None and product.id not in owned:
             continue
         items.append(
             {
-                **present_product(product),
+                **present_product(product, include_inactive_presets=False),
+                "price_per_gb": policy.price_per_gb,
+                "price_per_day": policy.price_per_day,
+                "effective_purchase_allowed": policy.purchase_allowed,
+                "can_create": policy.can_create,
+                "sales_suspended": policy.sales_suspended,
                 "credit_gb": dec_str(credit.credit_gb) if credit else "0",
                 "credit_days": int(credit.credit_days) if credit else 0,
             }
@@ -82,23 +90,17 @@ def _catalog(db: Session, partner_id: int) -> list[dict]:
 
 @router.post("/auth/login")
 def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
-    key = login_key(request.client.host if request.client else "-", body.username, "partner")
-    ensure_login_allowed(key, db)
-    partner = db.scalar(select(Partner).where(Partner.username == body.username.strip()))
-    if partner is not None:
-        db.expunge(partner)
-    db.commit()  # release SQLite before the expensive password hash
-    if not check_password(body.password, partner.password_hash if partner else None):
-        raise AppError("نام کاربری یا رمز نادرست است", 401)
-    if partner is None or partner.banned:
-        raise AppError("حساب شما مسدود است", 403)
-    clear_login_failures(key, db)
+    partner, token = authenticate_account(db, "partner", body.username, body.password,
+                                          request.client.host if request.client else "-",
+                                          request.headers.get("user-agent", ""))
     return {
-        "access_token": create_token("partner", partner.id, partner.username),
+        "access_token": token,
         "token_type": "bearer",
         "username": partner.username,
         "role": "partner",
         "balance_toman": int(partner.balance_toman),
+        "display_name": partner.display_name,
+        "sales_suspended": partner.sales_suspended,
     }
 
 
@@ -118,6 +120,8 @@ def me(partner: Partner = Depends(current_partner)):
         "role": "partner",
         "balance_toman": int(partner.balance_toman),
         "banned": bool(partner.banned),
+        "display_name": partner.display_name,
+        "sales_suspended": partner.sales_suspended,
     }
 
 
@@ -139,27 +143,16 @@ def products(db: Session = Depends(get_db), partner: Partner = Depends(current_p
     return {"items": _catalog(db, partner.id)}
 
 
-def _list_subs(db: Session, partner_id: int, q: str | None, limit: int, offset: int):
-    query = (
-        select(Subscription)
-        .where(Subscription.partner_id == partner_id)
-        .options(
-            joinedload(Subscription.partner),
-            joinedload(Subscription.product).joinedload(Product.panel),
-        )
+def _list_subs(db: Session, partner_id: int, q: str | None, limit: int, offset: int,
+               product_id=None, panel_id=None, status=None, expiry_from=None, expiry_to=None):
+    from app.services.subscription_filters import predicates
+    filters = predicates(partner_id=partner_id, q=q, product_id=product_id, panel_id=panel_id,
+                         status=status, expiry_from=expiry_from, expiry_to=expiry_to)
+    query = select(Subscription).where(*filters).options(
+        joinedload(Subscription.partner), joinedload(Subscription.product).joinedload(Product.panel),
     )
-    count_query = select(func.count()).select_from(Subscription).where(Subscription.partner_id == partner_id)
-    if q:
-        text = q.strip().lower()
-        query = query.where(contains_text(Subscription.username, text))
-        count_query = count_query.where(contains_text(Subscription.username, text))
-    total = db.scalar(count_query) or 0
-    rows = (
-        db.execute(query.order_by(Subscription.id.desc()).limit(limit).offset(offset))
-        .unique()
-        .scalars()
-        .all()
-    )
+    total = db.scalar(select(func.count()).select_from(Subscription).where(*filters)) or 0
+    rows = db.execute(query.order_by(Subscription.id.desc()).limit(limit).offset(offset)).unique().scalars().all()
     return {"items": [present_subscription(row) for row in rows], "total": total}
 
 
@@ -168,10 +161,15 @@ def list_subscriptions(
     db: Session = Depends(get_db),
     partner: Partner = Depends(current_partner),
     q: str | None = None,
+    product_id: int | None = None,
+    panel_id: int | None = None,
+    status: str | None = None,
+    expiry_from: str | None = None,
+    expiry_to: str | None = None,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
-    return _list_subs(db, partner.id, q, limit, offset)
+    return _list_subs(db, partner.id, q, limit, offset, product_id, panel_id, status, expiry_from, expiry_to)
 
 
 def _session(request: Request) -> dict:
@@ -204,12 +202,14 @@ def quote(body: QuoteIn, request: Request, db: Session = Depends(get_db),
         sub = get_subscription(db, body.subscription_id, partner.id)
         product = sub.product
     needs_live = body.action in {"delete", "reset_traffic"} or (
-        body.action == "decrease" and body.traffic_cap_gb is not None
-        and sub is not None and qgb(body.traffic_cap_gb) < qgb(sub.traffic_cap_gb)
+        body.traffic_cap_gb is not None and sub is not None and (
+            (body.action == "decrease" and body.traffic_cap_gb < sub.traffic_cap_gb) or
+            (body.action == "increase" and body.traffic_cap_gb > sub.traffic_cap_gb)
+        )
     )
     args = dict(partner_id=partner.id, action=body.action, product_id=body.product_id,
                 subscription_id=body.subscription_id, traffic_cap_gb=body.traffic_cap_gb,
-                end_date=body.end_date)
+                end_date=body.end_date, username=body.username, note=body.note)
     if needs_live:
         with client_for_panel(product.panel) as gateway:
             result = quote_operation(db, gateway=gateway, **args)

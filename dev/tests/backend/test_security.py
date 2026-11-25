@@ -26,18 +26,19 @@ from app.core.deps import get_db
 from app.core.errors import AppError, V2BoardError
 from app.core.outbound import PanelBackend, check_address, panel_origin
 from app.core.security import (
-    _jwt_key, check_password, create_token, decode_token,
+    _jwt_key, check_password, create_account_session, create_token, decode_token,
     ensure_login_allowed, hash_password, login_key, verify_password,
 )
 from app.integrations.v2board import V2BoardClient
-from app.api import admin as admin_routes, partner as partner_routes
+from app.api import admin as admin_routes, partner as partner_routes, account as account_routes
 from app.main import app, lifespan
-from app.models import AdminUser, LoginThrottle, Partner, RevokedToken, Subscription, WalletLedger
+from app.models import AccountSession, AdminUser, LoginEvent, LoginThrottle, Partner, RevokedToken, Subscription, WalletLedger
 from test_billing import PanelSim, gateway, seed
 from test_stage35 import setup
 
 PASSWORD = "Only-for-synthetic-test-872!"
 TEST_KEY = "synthetic-test-key-not-a-real-secret-872!"
+_session_factory = None
 
 
 @pytest.fixture
@@ -79,6 +80,7 @@ def security_api(tmp_path, monkeypatch):
                 raise
 
     app.dependency_overrides[get_db] = dependency
+    monkeypatch.setattr(sys.modules[__name__], "_session_factory", sessions)
     client = TestClient(app)  # no context manager: never run real lifespan/migrations
     yield client, sessions, ids
     client.close()
@@ -87,12 +89,17 @@ def security_api(tmp_path, monkeypatch):
 
 
 def bearer(role, uid):
-    return {"Authorization": f"Bearer {create_token(role, uid, role)}"}
+    # Trusted fixture issuance, not an HTTP/production bypass: all valid test
+    # tokens now have a corresponding persisted session.
+    with _session_factory() as db:
+        token = create_account_session(db, role, uid, role)
+        db.commit()
+    return {"Authorization": f"Bearer {token}"}
 
 
 PROTECTED = [
     (next(iter(route.methods)), "/api" + route.path)
-    for router in (admin_routes.router, partner_routes.router)
+    for router in (admin_routes.router, partner_routes.router, account_routes.router)
     for route in router.routes if isinstance(route, APIRoute)
     and not route.path.endswith("/auth/login")
 ]
@@ -261,8 +268,14 @@ def test_manual_wallet_adjustment_requires_an_admin(security_api, role, expected
     opening, old_ledger = wallet_state()
     assert opening == ids["balance"]
     amount = 1250
+    body = {"asset": "toman", "amount": amount, "product_id": None}
+    if role == "admin":
+        quote = client.post(f"/api/admin/partners/{partner_id}/adjust/quote", headers=headers, json=body)
+        assert quote.status_code == 200
+        assert (int(quote.json()["before"]), int(quote.json()["after"])) == (opening, opening + amount)
+        body["consent_token"] = quote.json()["consent_token"]
     response = client.post(f"/api/admin/partners/{partner_id}/adjust", headers=headers,
-                           json={"asset": "toman", "amount": amount, "product_id": None})
+                           json=body)
     closing, new_ledger = wallet_state()
 
     assert response.status_code == expected_status
@@ -822,16 +835,22 @@ def test_security_migration_on_temporary_database_preserves_stage4_data(tmp_path
     command.upgrade(cfg, "0004_subscription_identity")
     engine = make_engine(settings.database_url)
     with sessionmaker(bind=engine)() as db:
-        partner, _ = seed(db, balance=123456)
-        pid = partner.id
+        # Seed precisely the historical schema instead of referencing future
+        # product/partner policy columns through the contemporary ORM.
+        db.execute(text("INSERT INTO partners(id, username, password_hash, balance_toman, banned, created_at, updated_at) "
+                        "VALUES (1, 'migration_fixture', 'fixture', 123456, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"))
+        pid = 1
         db.commit()
     command.upgrade(cfg, "head")
     command.upgrade(cfg, "head")
     with sessionmaker(bind=engine)() as db:
         assert db.get(Partner, pid).balance_toman == 123456
-        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0005_security_state"
+        from alembic.script import ScriptDirectory
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == ScriptDirectory.from_config(cfg).get_current_head()
         assert db.scalars(select(LoginThrottle)).all() == []
         assert db.scalars(select(RevokedToken)).all() == []
+        assert db.scalars(select(AccountSession)).all() == []
+        assert db.scalars(select(LoginEvent)).all() == []
     engine.dispose()
 
 

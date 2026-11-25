@@ -5,6 +5,8 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   async headers() {
     return [
+      ...["/admin/:path*", "/partner/:path*", "/gate/:path*", "/"].map(source => ({ source, headers: [{ key: "Cache-Control", value: "no-store" }] })),
+      { source: "/sw.js", headers: [{ key: "Cache-Control", value: "no-store" }, { key: "Service-Worker-Allowed", value: "/" }] },
       {
         source: "/:path*",
         headers: [

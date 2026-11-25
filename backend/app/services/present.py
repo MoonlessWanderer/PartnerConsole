@@ -12,6 +12,7 @@ from app.core.timeutil import (
 )
 from app.models import Product, Subscription, WalletLedger
 from app.services.billing import bytes_to_gb, dec_str
+from app.services.product_policy import PERMISSIONS, permission_value
 
 
 def subscription_status(sub: Subscription, now_ts: int) -> str:
@@ -51,13 +52,14 @@ def present_subscription(sub: Subscription, now: datetime | None = None) -> dict
 
 def present_live(sub: Subscription, gateway, now: datetime | None = None) -> dict:
     data = present_subscription(sub, now)
-    from app.services.subscriptions import FOREIGN_TARGET, owns_panel_user, panel_email
+    from app.services.subscriptions import FOREIGN_TARGET, owns_panel_user, panel_email, verified_used_bytes
 
     try:
         info = gateway.get_user_info(sub.v2_user_id)
         fetched = gateway.fetch_by_id(sub.v2_user_id)
         if not owns_panel_user(fetched, panel_email(sub, sub.product)):
             raise AppError(FOREIGN_TARGET, 409)
+        used_bytes = verified_used_bytes(sub, info)
     except Exception as exc:
         data.update(
             {
@@ -70,7 +72,8 @@ def present_live(sub: Subscription, gateway, now: datetime | None = None) -> dic
             }
         )
         return data
-    data["used_gb"] = dec_str(bytes_to_gb(int(info.get("u") or 0) + int(info.get("d") or 0)))
+    data["used_gb"] = dec_str(bytes_to_gb(used_bytes))
+    data["used_at_jalali"] = format_datetime_jalali(now_tehran(now))
     data["upload_gb"] = dec_str(bytes_to_gb(int(info.get("u") or 0)))
     data["download_gb"] = dec_str(bytes_to_gb(int(info.get("d") or 0)))
     data["subscribe_url"] = fetched.get("subscribe_url") or ""
@@ -96,7 +99,20 @@ def present_ledger(row: WalletLedger) -> dict:
     }
 
 
-def present_product(product: Product) -> dict:
+def present_preset(preset) -> dict:
+    return {
+        "id": preset.id,
+        "product_id": preset.product_id,
+        "title": preset.title,
+        "traffic_cap_gb": dec_str(preset.traffic_cap_gb),
+        "days": int(preset.days),
+        "sort_order": int(preset.sort_order),
+        "active": bool(preset.active),
+        "version": int(preset.version),
+    }
+
+
+def present_product(product: Product, *, include_inactive_presets: bool = True) -> dict:
     return {
         "id": product.id,
         "panel_id": product.panel_id,
@@ -107,6 +123,16 @@ def present_product(product: Product) -> dict:
         "price_per_gb": product.price_per_gb,
         "price_per_day": product.price_per_day,
         "active": bool(product.active),
+        "description": product.description,
+        "archived": bool(product.archived),
+        "purchase_access": product.purchase_access or "all",
+        "min_order_gb": None if product.min_order_gb is None else dec_str(product.min_order_gb),
+        "max_order_gb": None if product.max_order_gb is None else dec_str(product.max_order_gb),
+        "min_order_days": product.min_order_days,
+        "max_order_days": product.max_order_days,
+        **{key: permission_value(product, key) for key in PERMISSIONS},
+        "version": int(product.version or 1),
+        "presets": [present_preset(preset) for preset in product.presets if include_inactive_presets or preset.active],
     }
 
 

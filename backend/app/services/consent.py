@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.errors import AppError
-from app.models import Panel, PanelOperation, Product, RevokedToken
+from app.models import Panel, PanelOperation, Product
 
 
 class ConsentConflict(AppError):
@@ -55,18 +55,24 @@ def _target(product, panel, sub) -> str:
                     panel_version(panel), subscription])
 
 
-def terms(quote: dict) -> list:
+def terms(quote: dict, kind: str) -> list:
     keys = ("need_gb", "need_days", "gb_from_credit", "days_from_credit", "gb_paid", "days_paid",
-            "toman", "gb_refund", "days_refund", "used_gb")
+            "toman", "gb_refund", "days_refund")
+    # Usage on an increase/decrease can change while the exact requested cap,
+    # signed financial amounts and current policy remain valid. Re-read and
+    # validate the raw counters; don't require renewed consent solely for them.
+    if kind in {"delete", "reset_traffic"}:
+        keys += ("used_gb",)
     return [quote.get(key, "0" if key == "gb_refund" else 0 if key == "days_refund" else None) for key in keys]
 
 
 def issue(session, kind, inputs, product, sub, quote) -> str:
     now = int(time.time())
     return jwt.encode({
-        "sub": session["sub"], "session": session["jti"], "kind": kind,
+        "sub": session["sub"], "session": session["jti"], "role": session["role"], "kind": kind,
         "inputs": _digest(inputs), "target": _target(product, product.panel, sub),
-        "terms": terms(quote), "currency": "toman", "product_id": product.id,
+        "terms": terms(quote, kind), "currency": "toman", "product_id": product.id,
+        "policy": _digest(quote["policy_snapshot"]),
         "panel": panel_version(product.panel), "ref": secrets.token_hex(16),
         "iat": now, "exp": min(now + 300, int(session["exp"])),
     }, _key(), algorithm="HS256")
@@ -79,7 +85,7 @@ def authorize(db, token, session, kind, inputs):
     except jwt.PyJWTError:
         raise conflict() from None
     if (proof["sub"] != session["sub"] or proof["session"] != session["jti"]
-            or proof["kind"] != kind or proof["inputs"] != _digest(inputs)):
+            or proof.get("role") != session["role"] or proof["kind"] != kind or proof["inputs"] != _digest(inputs)):
         raise conflict()
     db.info["financial_consent"] = proof
     return proof
@@ -99,16 +105,46 @@ def existing(db):
     return next((op for op in candidates if json.loads(op.payload).get("consent_ref") == proof["ref"]), None)
 
 
-def check(db, product_id, sub, outcome):
+def _session_valid(db, proof):
+    from app.core.security import session_is_active
+
+    return session_is_active(db, role=proof["role"], user_id=int(proof["sub"]), jti=proof["session"])
+
+
+def check_policy(db, policy):
+    proof = db.info.get("financial_consent")
+    if proof is not None and proof.get("policy") != _digest(policy.snapshot()):
+        raise conflict()
+
+
+def check(db, product_id, sub, outcome, policy):
+    policy_fields = {"policy_snapshot": policy.snapshot(),
+                     "price_per_gb": policy.price_per_gb, "price_per_day": policy.price_per_day}
     proof = db.info.get("financial_consent")
     if proof is None:
-        return {}
+        return policy_fields
     product = db.scalar(select(Product).where(Product.id == product_id)
                         .with_for_update().execution_options(populate_existing=True))
     panel = db.scalar(select(Panel).where(Panel.id == product.panel_id)
                       .with_for_update().execution_options(populate_existing=True))
-    if (proof["exp"] <= int(time.time()) or db.get(RevokedToken, proof["session"]) is not None
+    if (proof["exp"] <= int(time.time()) or not _session_valid(db, proof)
             or proof["target"] != _target(product, panel, sub)
-            or proof["terms"] != terms(outcome)):
+            or proof.get("policy") != _digest(policy.snapshot())
+            or proof["terms"] != terms(outcome, proof["kind"])):
         raise conflict()
-    return {"consent_ref": proof["ref"], "consent_panel": recovery_target(panel)}
+    return {**policy_fields, "consent_ref": proof["ref"], "consent_panel": recovery_target(panel)}
+
+
+def issue_adjustment(session, inputs, quote):
+    now = int(time.time())
+    return jwt.encode({
+        "sub": session["sub"], "session": session["jti"], "role": "admin", "kind": "admin_adjust",
+        "inputs": _digest(inputs), "terms": [quote[key] for key in ("before", "amount", "after")],
+        "ref": secrets.token_hex(16), "iat": now, "exp": min(now + 300, int(session["exp"])),
+    }, _key(), algorithm="HS256")
+
+
+def check_adjustment(db, proof, quote):
+    if (proof["exp"] <= int(time.time()) or not _session_valid(db, proof)
+            or proof["terms"] != [quote[key] for key in ("before", "amount", "after")]):
+        raise conflict()

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState, type RefObject } from "react";
+import { SubscriptionFilters, subscriptionQuery } from "@/components/SubscriptionFilters";
 import { Badge, Banner } from "@/components/ui";
 import { Icon, IconTile } from "@/components/Icons";
 import { api } from "@/lib/api";
@@ -139,12 +140,14 @@ function SubscriptionResults({
   query,
   offset,
   detailQuery,
+  listQuery,
   onPageChange,
   onNavigate,
 }: {
   query: string;
   offset: number;
   detailQuery: string;
+  listQuery: string;
   onPageChange: (offset: number) => void;
   onNavigate: () => void;
 }) {
@@ -152,12 +155,14 @@ function SubscriptionResults({
 
   useEffect(() => {
     let active = true;
-    const params = new URLSearchParams({ q: query, limit: String(pageSize), offset: String(offset) });
+    const params = new URLSearchParams(listQuery);
+    params.set("limit", String(pageSize));
+    params.set("offset",String(offset));
 
     function publish(result: Result) {
       if (!active || window.location.pathname !== subscriptionsPath) return;
       const current = new URLSearchParams(window.location.search);
-      if ((current.get("q") ?? "").trim() === query && readOffset(current.get("offset")) === offset) {
+      if (subscriptionQuery(current).toString() === listQuery) {
         setResult(result);
       }
     }
@@ -167,7 +172,7 @@ function SubscriptionResults({
       (error: unknown) => publish({ error: error instanceof Error ? error.message : "دریافت اشتراک‌ها ممکن نشد." }),
     );
     return () => { active = false; };
-  }, [query, offset]);
+  }, [query, offset, listQuery]);
 
   if (result && "error" in result) {
     return <div className={styles.error}><Banner>{result.error}</Banner></div>;
@@ -190,7 +195,7 @@ function SubscriptionResults({
                 <thead>
                   <tr>
                     <th scope="col">نام کاربری</th><th scope="col">محصول</th>
-                    <th scope="col">سقف حجم</th>
+                    <th scope="col">مصرف / سقف حجم</th>
                     <th scope="col">تاریخ انقضا</th>
                     <th scope="col">روز باقی‌مانده</th>
                     <th scope="col">وضعیت</th><th scope="col">جزئیات</th>
@@ -201,7 +206,7 @@ function SubscriptionResults({
                     <tr key={row.id}>
                       <th scope="row"><Username row={row} /></th>
                       <td>{row.product_name ?? "—"}</td>
-                      <td>{formatGb(row.traffic_cap_gb)}</td>
+                      <td>{row.used_gb==null?"نامشخص":formatGb(row.used_gb)} / {formatGb(row.traffic_cap_gb)}</td>
                       <td><bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi></td>
                       <td>{formatDays(row.days_left)}</td>
                       <td><Status row={row}/></td>
@@ -279,9 +284,7 @@ function SubscriptionList() {
   const query = search.trim();
   const offset = readOffset(params.get("offset"));
 
-  const listParams = new URLSearchParams();
-  if (query) listParams.set("q", search);
-  if (offset) listParams.set("offset", String(offset));
+  const listParams = subscriptionQuery(new URLSearchParams(params.toString()));
   const listQuery = listParams.toString();
   const detailQuery = listQuery ? `?${new URLSearchParams({ listQuery })}` : "";
 
@@ -332,11 +335,15 @@ function SubscriptionList() {
 
       <section ref={results} className={styles.panel} aria-labelledby="partner-subscriptions-title" tabIndex={-1}>
         <div className={styles.toolbar}><SubscriptionSearch search={search} pendingSearch={pendingSearch} /></div>
+        <div className="p-3"><SubscriptionFilters role="partner" query={listQuery} onChange={next=>{
+          cancelPendingSearch();const url=new URL(window.location.href);url.search=next.toString();window.history.replaceState(null,"",url);
+        }}/></div>
         <SubscriptionResults
-          key={JSON.stringify([query, offset])}
+          key={listQuery}
           query={query}
           offset={offset}
           detailQuery={detailQuery}
+          listQuery={listQuery}
           onPageChange={changePage}
           onNavigate={cancelPendingSearch}
         />

@@ -229,7 +229,7 @@ pp_backup_accept() {
 
 pp_backup_known_version() {
   case "$1" in
-    0001_initial|0002_panel_operations|0003_operation_lease|0004_subscription_identity|0005_security_state) return 0 ;;
+    0001_initial|0002_panel_operations|0003_operation_lease|0004_subscription_identity|0005_security_state|0006_product_policy|0007_account_sessions|0008_notifications) return 0 ;;
   esac
   return 1
 }

@@ -68,18 +68,15 @@ def mysql_engine():
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(settings, 'database_url', raw)
             command.upgrade(migration_config(), '0004_subscription_identity')
-            with sessionmaker(bind=engine)() as db:
-                partner, product = seed(db, balance=3_000_000_000, credit_gb=Decimal('1.234567'))
-                partner.username = 'migration_synthetic'
-                pid, product_id = partner.id, product.id
-                db.commit()
+            from test_next_upgrade import legacy_seed
+            pid, product_id = legacy_seed(engine, username='migration_synthetic', balance=3_000_000_000, credit_gb=Decimal('1.234567'))
             command.upgrade(migration_config(), 'head')
             command.upgrade(migration_config(), 'head')
         with sessionmaker(bind=engine)() as db:
             assert db.get(Partner, pid).balance_toman == 3_000_000_000
             assert db.scalar(select(PartnerProductCredit.credit_gb).where(
                 PartnerProductCredit.product_id == product_id)) == Decimal('1.234567')
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0005_security_state'
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0008_notifications'
         yield engine
     finally:
         engine.dispose()

@@ -16,12 +16,14 @@ export function saveSession(token: string, role: string, username: string) {
   localStorage.setItem("pp_token", token);
   localStorage.setItem("pp_role", role);
   localStorage.setItem("pp_username", username);
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") window.dispatchEvent(new Event("pc:session"));
 }
 
 export function clearSession() {
   localStorage.removeItem("pp_token");
   localStorage.removeItem("pp_role");
   localStorage.removeItem("pp_username");
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") window.dispatchEvent(new Event("pc:session"));
 }
 
 export function sessionToken() {
@@ -45,6 +47,7 @@ async function requestWithDeadline<T>(
 ): Promise<T> {
   const controller = new AbortController();
   const write = !["GET", "HEAD"].includes(options.method || "GET");
+  if (write && typeof navigator !== "undefined" && navigator.onLine === false) throw new ApiError("اینترنت قطع است. این اقدام آفلاین ثبت نمی‌شود.", 0);
   const uncertain = "نتیجه درخواست مشخص نیست. پیش از تلاش دوباره، وضعیت را بررسی کنید.";
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -54,7 +57,7 @@ async function requestWithDeadline<T>(
         controller.abort();
       }, REQUEST_TIMEOUT_MS);
     });
-    const request = fetch(`${API_BASE}/api${path}`, { ...options, signal: controller.signal }).then((response) => {
+    const request = fetch(`${API_BASE}/api${path}`, { ...options, cache: "no-store", signal: controller.signal }).then((response) => {
       controller.signal.throwIfAborted();
       return read(response);
     });
@@ -101,6 +104,9 @@ export async function api<T>(path: string, options: { method?: string; body?: un
       window.location.href = role === "admin" && adminEntry ? adminEntry : "/";
     }
     const data = await response.json().catch(() => null);
+    if (!isLogin && response.status !== 401 && sessionToken() !== token) {
+      throw new ApiError("نشست تغییر کرده است. دوباره وارد صفحه شوید.", 409);
+    }
     if (!response.ok) {
       const publicCode = response.status < 500
         ? ["request_rejected", "invalid_input", "http_error", "body_too_large", "financial_consent"].includes(data?.code)

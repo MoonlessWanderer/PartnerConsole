@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useRef, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, saveSession } from "@/lib/api";
 import { Banner, Button, Field, inputClass } from "@/components/ui";
@@ -13,6 +13,12 @@ export function LoginForm({ role }: { role: "admin" | "partner" }) {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [visible, setVisible] = useState(false);
+  const [success, setSuccess] = useState(false);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    const message = sessionStorage.getItem("pc_reauth_notice");
+    if (message) { setNotice(message); sessionStorage.removeItem("pc_reauth_notice"); }
+  }, []);
   const submitting = useRef(false);
   const admin = role === "admin";
 
@@ -28,6 +34,8 @@ export function LoginForm({ role }: { role: "admin" | "partner" }) {
         body: { username, password },
       });
       saveSession(data.access_token, role, data.username);
+      setPassword(""); setSuccess(true);
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) await new Promise(resolve => setTimeout(resolve, 320));
       router.replace(admin ? "/admin" : "/partner");
     } catch (err) {
       setError(err instanceof Error ? err.message : "ورود ناموفق بود");
@@ -39,13 +47,15 @@ export function LoginForm({ role }: { role: "admin" | "partner" }) {
 
   return <main className="pc-login">
     <div className="pc-login-logo"><BrandMark /></div>
-    <form onSubmit={submit} className="pc-card pc-login-form">
+    <form onSubmit={submit} className={`pc-card pc-login-form ${success ? "pc-login-success" : ""}`}>
       <div className="pc-login-heading">
         <IconTile name={admin ? "shield" : "user"} />
         <h1>{admin ? "ورود مدیر" : "ورود همکار"}</h1>
         <p className="pc-quiet">برای دسترسی به حساب خود وارد شوید.</p>
       </div>
+      {notice && <Banner tone="ok">{notice}</Banner>}
       {error && <Banner>{error}</Banner>}
+      {success && <Banner tone="ok">ورود موفق؛ در حال انتقال به حساب…</Banner>}
       <div className="pc-login-field">
         <Field label="نام کاربری">
           <input className={inputClass} dir="ltr" value={username} placeholder="نام کاربری" onChange={e => setUsername(e.target.value)} autoComplete="username" />
@@ -62,7 +72,7 @@ export function LoginForm({ role }: { role: "admin" | "partner" }) {
           <Icon name={visible ? "eyeOff" : "eye"} />
         </button>
       </div>
-      <Button type="submit" label={pending ? "در حال ورود…" : "ورود"} disabled={pending} className="w-full">
+      <Button type="submit" label={pending ? "در حال ورود…" : "ورود"} disabled={pending || success} className="w-full">
         <Icon name="left" />{pending ? "در حال ورود…" : "ورود به حساب"}
       </Button>
     </form>

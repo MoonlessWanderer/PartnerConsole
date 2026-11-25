@@ -44,7 +44,14 @@ function endIn(days) {
 
 async function seed() {
   const token = (await request("admin/auth/login", { username: adminUsername, password: adminPassword })).access_token;
-  const admin = (route, body) => request("admin/" + route, body, token);
+  const admin = async (route, body) => {
+    if (route.endsWith("/adjust")) {
+      const quote = await request("admin/" + route + "/quote", body, token);
+      assert.ok(quote.consent_token);
+      body = { ...body, consent_token: quote.consent_token };
+    }
+    return request("admin/" + route, body, token);
+  };
   const panel = await admin("panels", {
     name: "پنل اصلی", base_url: lab, secure_path: "labsecure", admin_email: "admin@panel.test", admin_password: "secret",
   });
@@ -52,7 +59,7 @@ async function seed() {
     panel_id: panel.id, plan_id: 7, name: "حرفه‌ای", email_domain: "visual-" + runId + ".example.test", price_per_gb: 1000, price_per_day: 100,
   });
   const partner = await admin("partners", { username: partnerUsername, password: partnerPassword });
-  await admin("partners/" + partner.id + "/adjust", { asset: "toman", amount: 1258000 });
+  await adjust(partner.id, { asset: "toman", amount: 1258000 });
   const partnerToken = (await request("partner/auth/login", { username: partnerUsername, password: partnerPassword })).access_token;
   let subscription;
   for (const [index, cap] of [[1, 50], [2, 20], [3, 40]]) {
@@ -65,8 +72,8 @@ async function seed() {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ u: 3 * 1073741824, d: 15 * 1073741824 }),
   });
   assert.equal(usage.status, 200);
-  await admin("partners/" + partner.id + "/adjust", { asset: "gb", amount: 3, product_id: product.id });
-  await admin("partners/" + partner.id + "/adjust", { asset: "days", amount: 5, product_id: product.id });
+  await adjust(partner.id, { asset: "gb", amount: 3, product_id: product.id });
+  await adjust(partner.id, { asset: "days", amount: 5, product_id: product.id });
   return { panel, product, partner, subscription };
 }
 
@@ -216,9 +223,9 @@ async function exercise(browser, fixture, size, viewport) {
     await record(10, admin, "/admin/partners/new", "ایجاد همکار", () => field(admin, "نام کاربری").waitFor());
     await record(11, admin, adminRoot, "پروفایل همکار", nameReady);
     await record(12, admin, adminRoot + "/credits", "اعتبارهای همکار", () => admin.getByText("حرفه‌ای", { exact: true }).filter({visible:true}).first().waitFor());
-    await record(13, admin, adminRoot + "/wallet", "تعدیل موجودی", async () => field(admin, "مقدار (منفی برای کسر)").fill("-15000"));
-    await record(14, admin, adminRoot + "/credits/adjust", "تعدیل اعتبار محصول", async () => field(admin, "مقدار (منفی برای کسر)").fill("4"));
-    await record(15, admin, adminRoot + "/access", "مدیریت دسترسی همکار", () => button(admin, "مسدود کردن همکار").waitFor());
+    await record(13, admin, adminRoot + "/wallet", "تعدیل موجودی", async () => field(admin, "مقدار تعدیل (منفی برای کسر)").fill("-15000"));
+    await record(14, admin, adminRoot + "/credits/adjust", "تعدیل اعتبار محصول", async () => field(admin, "مقدار تعدیل (منفی برای کسر)").fill("4"));
+    await record(15, admin, adminRoot + "/access", "مدیریت دسترسی همکار", () => button(admin, "مسدود کردن حساب").waitFor());
     await record(16, admin, "/admin/subscriptions", "اشتراک‌ها", adminSubReady);
     await record(18, admin, adminSub, "جزئیات اشتراک", adminSubReady);
     await record(19, admin, "/admin/ledger", "دفترکل", () => admin.getByRole("main").getByText("ساخت اشتراک", { exact: true }).filter({ visible: true }).first().waitFor());

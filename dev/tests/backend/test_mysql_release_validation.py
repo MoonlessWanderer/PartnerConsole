@@ -59,7 +59,7 @@ from test_mysql_integration import isolated_mysql_url
 from test_stage35 import setup  # noqa: F401  (fixture)
 from test_stage6_http import ADMIN, PASSWORD, deletion_panel, login  # noqa: F401  (deletion_panel is a fixture)
 
-HEAD = "0005_security_state"
+HEAD = "0008_notifications"
 _serial = itertools.count(1)
 
 
@@ -364,10 +364,8 @@ def test_mysql_failed_ddl_midway_keeps_old_revision_and_blocks_workers(new_schem
     url = new_schema(revision="0004_subscription_identity")
     schema = url.rsplit("/", 1)[1].split("?", 1)[0]
     engine = engines(url)
-    with sessionmaker(bind=engine)() as db:
-        partner, _ = seed(db, balance=700)
-        partner.username = "synthetic_before_failure"
-        db.commit()
+    from test_next_upgrade import legacy_seed
+    legacy_seed(engine, username="synthetic_before_failure", balance=700)
     with engine.begin() as conn:
         # 0005 creates login_throttles first; this conflicting table makes its
         # second CREATE TABLE fail after MySQL has implicitly committed the first.
@@ -592,6 +590,11 @@ def test_mysql_credit_adjustment_response_waits_for_commit(
             return credit, ledger
 
         assert credit_and_ledger() == ((0, 0), [])
+        app_path = f"/api/admin/partners/{partner_id}/adjust"
+        adjustment_body = {"asset": asset, "amount": amount, "product_id": product_id}
+        quoted = api.post(app_path + "/quote", headers=admin, json=adjustment_body)
+        assert quoted.status_code == 200
+        adjustment_body["consent_token"] = quoted.json()["consent_token"]
         writes = set()
         driver_commit = engine.dialect.do_commit
 
@@ -619,9 +622,8 @@ def test_mysql_credit_adjustment_response_waits_for_commit(
             return result
 
         monkeypatch.setattr(engine.dialect, "do_commit", observe_commit)
-        app_path = f"/api/admin/partners/{partner_id}/adjust"
         response = api.post(app_path, headers=admin,
-                            json={"asset": asset, "amount": amount, "product_id": product_id})
+                            json=adjustment_body)
         if reject_commit:
             assert response.status_code == 500
             assert events == ["connection-killed", ("http", 500)]

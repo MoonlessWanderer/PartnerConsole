@@ -41,6 +41,13 @@ def payload(response, status=200):
     return response.json()
 
 
+def confirmed_adjust(api, route, *, headers, json):
+    quote = payload(api.post(route + "/quote", headers=headers, json=json))
+    assert quote["consent_token"] and quote["asset"] == json["asset"]
+    assert Decimal(quote["before"]) + Decimal(str(json["amount"])) == Decimal(quote["after"])
+    return api.post(route, headers=headers, json={**json, "consent_token": quote["consent_token"]})
+
+
 def login(api, role, username):
     result = payload(api.post(f"/api/{role}/auth/login", json={"username": username, "password": PASSWORD}))
     return {"Authorization": "Bearer " + result["access_token"]}
@@ -59,7 +66,7 @@ def prepare(api, lab_url):
     account = payload(api.post("/api/admin/partners", headers=admin, json={
         "username": "shop_stage6", "password": PASSWORD,
     }))
-    payload(api.post(f"/api/admin/partners/{account['id']}/adjust", headers=admin,
+    payload(confirmed_adjust(api, f"/api/admin/partners/{account['id']}/adjust", headers=admin,
                      json={"asset": "toman", "amount": 100000}))
     return admin, login(api, "partner", "shop_stage6"), account["id"], product["product"]["id"]
 
@@ -131,7 +138,7 @@ def test_http_retries_same_paid_purchase_after_lost_generate_reply(tmp_path):
             opening_counts = payload(panel.get("/_lab/consent-writes"))
             adjust = f"/api/admin/partners/{partner_id}/adjust"
             for asset, amount in (("gb", 3), ("days", 5)):
-                payload(api.post(adjust, headers=admin,
+                payload(confirmed_adjust(api, adjust, headers=admin,
                                  json={"product_id": product_id, "asset": asset, "amount": amount}))
 
             subscriptions = "/api/partner/subscriptions"
@@ -241,7 +248,7 @@ def test_http_equal_create_charges_link_only_their_own_ledger_rows(tmp_path, lab
         end = format_jalali_date(now_tehran().date() + timedelta(days=31))
         def fund(gb, days):
             for asset, amount in (("gb", gb), ("days", days)):
-                payload(api.post(adjust, headers=admin, json={
+                payload(confirmed_adjust(api, adjust, headers=admin, json={
                     "asset": asset, "amount": amount, "product_id": product,
                 }))
 
@@ -395,7 +402,7 @@ def test_http_consent_rejects_context_changes_and_replays_once(tmp_path, lab_url
             payload(api.put(f"/api/admin/products/{product}", headers=admin,
                             json={**tariffs, "price_per_gb": 1000}))
             owner = payload(api.get("/api/partner/me", headers=first))
-            payload(api.post(f"/api/admin/partners/{owner['id']}/adjust", headers=admin,
+            payload(confirmed_adjust(api, f"/api/admin/partners/{owner['id']}/adjust", headers=admin,
                              json={"asset": "gb", "product_id": product, "amount": 1}))
             payload(api.post("/api/partner/subscriptions", headers=first,
                              json={**new, "consent_token": approved["consent_token"]}), 409)
@@ -439,7 +446,7 @@ def test_http_create_requires_new_consent_after_another_purchase_spends_credit(t
               httpx.Client(base_url=lab_url, trust_env=False, timeout=10) as panel):
             admin, partner, partner_id, product_id = prepare(api, lab_url)
             for asset, amount in (("gb", 7), ("days", 6)):
-                payload(api.post(f"/api/admin/partners/{partner_id}/adjust", headers=admin,
+                payload(confirmed_adjust(api, f"/api/admin/partners/{partner_id}/adjust", headers=admin,
                                  json={"asset": asset, "amount": amount, "product_id": product_id}))
 
             def snapshot():
@@ -564,7 +571,7 @@ def test_http_purchase_at_wallet_balance_boundary(tmp_path, shortage):
             price = volume_gb * product["price_per_gb"] + days * product["price_per_day"]
             assert price > 0
             opening = price - shortage
-            payload(api.post(f"/api/admin/partners/{partner_id}/adjust", headers=admin, json={
+            payload(confirmed_adjust(api, f"/api/admin/partners/{partner_id}/adjust", headers=admin, json={
                 "asset": "toman", "amount": opening - balance(api, partner),
             }))
 
@@ -664,7 +671,7 @@ def test_http_buying_one_product_does_not_spend_another_products_credit(tmp_path
         adjust = f"/api/admin/partners/{partner_id}/adjust"
         for asset, grant, target in zip(("gb", "days"), (24, 16), credits_a):
             for amount in (grant, target - grant):
-                payload(api.post(adjust, headers=admin, json={
+                payload(confirmed_adjust(api, adjust, headers=admin, json={
                     "asset": asset, "amount": amount, "product_id": a_id,
                 }))
 
@@ -775,7 +782,7 @@ def test_http_decrease_credits_only_the_subscription_product(tmp_path, lab_url, 
         payload(panel.post(f"/_lab/users/{user_id}/traffic", json={"u": upload, "d": download}))
         for product_id, amounts in ((a_id, (11, 9)), (b_id, (4, 6))):
             for asset, amount in zip(("gb", "days"), amounts):
-                payload(api.post(f"/api/admin/partners/{partner_id}/adjust", headers=admin, json={
+                payload(confirmed_adjust(api, f"/api/admin/partners/{partner_id}/adjust", headers=admin, json={
                     "product_id": product_id, "asset": asset, "amount": amount,
                 }))
 
@@ -885,7 +892,7 @@ def test_http_decreasing_volume_at_panel_usage_boundary(tmp_path, lab_url, extra
         created = create(api, partner, product_b, "decrease_usage_boundary")
         sub_id, v2_id = created["id"], created["v2_user_id"]
         assert created["status"] == "active"
-        payload(api.post(f"/api/admin/partners/{partner_id}/adjust", headers=admin,
+        payload(confirmed_adjust(api, f"/api/admin/partners/{partner_id}/adjust", headers=admin,
                          json={"asset": "gb", "amount": 4, "product_id": product_b}))
         traffic_path = f"/_lab/users/{v2_id}/traffic"
         payload(panel.post(traffic_path, json={"u": upload, "d": download + extra_at_quote}))
@@ -1053,7 +1060,7 @@ def test_http_delete_returns_unused_volume_and_remaining_days_to_subscription_pr
           httpx.Client(base_url=url, trust_env=False, timeout=10) as api):
         for product_id, amounts in ((a_id, (11, 9)), (b_id, (4, 6))):
             for asset, amount in zip(("gb", "days"), amounts):
-                payload(api.post(f"/api/admin/partners/{partner_id}/adjust", headers=admin, json={
+                payload(confirmed_adjust(api, f"/api/admin/partners/{partner_id}/adjust", headers=admin, json={
                     "product_id": product_id, "asset": asset, "amount": amount,
                 }))
 
@@ -1234,7 +1241,7 @@ def test_http_volume_increase_spends_product_credit_before_wallet(tmp_path, lab_
         payload(panel.post(f"/_lab/users/{v2_id}/traffic", json={"u": upload, "d": download}))
         for product_id, credit in ((a_id, (11, 9)), (b_id, (initial_credit_gb, initial_credit_days))):
             for asset, amount in zip(("gb", "days"), credit):
-                payload(api.post(f"/api/admin/partners/{partner_id}/adjust", headers=admin, json={
+                payload(confirmed_adjust(api, f"/api/admin/partners/{partner_id}/adjust", headers=admin, json={
                     "product_id": product_id, "asset": asset, "amount": amount,
                 }))
 
@@ -1332,7 +1339,7 @@ def test_http_traffic_reset_prices_raw_bytes_and_requires_fresh_consent(tmp_path
             assert created["status"] == "active"
             adjust = f"/api/admin/partners/{partner_id}/adjust"
             for asset, amount in (("gb", 3), ("days", 6)):
-                payload(api.post(adjust, headers=admin, json={"product_id": b_id, "asset": asset, "amount": amount}))
+                payload(confirmed_adjust(api, adjust, headers=admin, json={"product_id": b_id, "asset": asset, "amount": amount}))
 
             def set_usage(total):
                 payload(panel.post(f"/_lab/users/{user_id}/traffic",
@@ -1438,7 +1445,7 @@ def test_http_reset_link_returns_fresh_link_on_reload_without_traffic_or_wallet_
             upload, download = GB // 2, 3 * GB // 2
             payload(panel.post(f"/_lab/users/{user_id}/traffic", json={"u": upload, "d": download}))
             for asset, amount in (("gb", 3), ("days", 6)):
-                payload(api.post(f"/api/admin/partners/{partner_id}/adjust", headers=admin,
+                payload(confirmed_adjust(api, f"/api/admin/partners/{partner_id}/adjust", headers=admin,
                                  json={"product_id": product_id, "asset": asset, "amount": amount}))
 
             login_result = payload(panel.post("/api/v1/passport/auth/login",
@@ -1533,7 +1540,8 @@ def test_http_financial_lifecycle_and_old_panel_identity(tmp_path, lab_url):
                 admin, partner, partner_id, product = prepare(api, lab_url)
                 adjust = f"/api/admin/partners/{partner_id}/adjust"
                 payload(api.post(adjust, headers=partner, json={"asset": "toman", "amount": 1}), 401)
-                payload(api.post(adjust, headers=admin, json={"asset": "toman", "amount": -100001}), 400)
+                payload(api.post(adjust + "/quote", headers=admin, json={"asset": "toman", "amount": -100001}), 400)
+                payload(api.post(adjust, headers=admin, json={"asset": "toman", "amount": 1}), 409)
                 assert balance(api, partner) == 100000
 
                 sub = create(api, partner, product)

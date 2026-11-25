@@ -1,5 +1,7 @@
 "use client";
 
+import { ActivityTimeline } from "@/components/FinancialActivity";
+import { subscriptionQuery } from "@/components/SubscriptionFilters";
 import { DraftLeaveWarning } from "@/components/DraftLeaveWarning";
 
 import Link from "next/link";
@@ -8,12 +10,13 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { JalaliDateField } from "@/components/JalaliDateField";
 import { Facts, PageHead } from "@/components/Design";
 import { Icon, IconTile, type IconName } from "@/components/Icons";
+import { FinancialValue, usePreferences } from "@/components/Preferences";
 import { QuoteBox } from "@/components/QuoteBox";
 import { Badge, Banner, Button, Field, inputClass } from "@/components/ui";
 import { api, ApiError, sessionToken } from "@/lib/api";
 import { STATUS_LABEL, faDigits, formatDate, formatDays, formatGb, formatToman } from "@/lib/format";
 import { addJalaliDays, todayJalali } from "@/lib/jalali";
-import { Quote, SubscriptionRow } from "@/lib/types";
+import { Product, Quote, SubscriptionRow } from "@/lib/types";
 import styles from "./subscription-details.module.css";
 
 const subscriptionsPath = "/partner/subscriptions";
@@ -31,16 +34,7 @@ type Mode = null | "increase" | "decrease" | "reset" | "delete" | "ban" | "link"
 function SubscriptionBackLink() {
   const params = useSearchParams();
   const listQuery = new URLSearchParams(params.get("listQuery") ?? "");
-  const returnQuery = new URLSearchParams();
-  const search = listQuery.get("q");
-  if (search?.trim()) returnQuery.set("q", search);
-
-  const rawOffset = listQuery.get("offset");
-  if (rawOffset && /^\d+$/.test(rawOffset)) {
-    const offset = Number(rawOffset);
-    if (offset > 0 && Number.isSafeInteger(offset)) returnQuery.set("offset", String(offset));
-  }
-
+  const returnQuery = subscriptionQuery(listQuery);
   const query = returnQuery.toString();
   return (
     <Link
@@ -60,6 +54,10 @@ export default function SubscriptionDetailPage() {
   const router = useRouter();
   const [reviewSession] = useState(sessionToken);
   const [quoteVersion, setQuoteVersion] = useState(0);
+  const {privacy,setPrivacy} = usePreferences();
+  const [policy,setPolicy] = useState<Product|null>(null);
+  const [followUp,setFollowUp] = useState("");
+  const [copied,setCopied] = useState("");
   const [row, setRow] = useState<SubscriptionRow | null>(null);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
@@ -81,10 +79,11 @@ export default function SubscriptionDetailPage() {
   }, [mode, noteOpen]);
 
   async function load() {
-    const data = await api<SubscriptionRow>(`/partner/subscriptions/${params.id}`);
+    const data = await api<SubscriptionRow>(`/partner/subscriptions/${params.id}`,{reviewSession});
     setRow(data);
     setNote(data.note || "");
     setGb(data.traffic_cap_gb);
+    api<{items:Product[]}>("/partner/products",{reviewSession}).then(result=>setPolicy(result.items.find(p=>p.id===data.product_id)||null)).catch(()=>setPolicy(null));
   }
   useEffect(() => {
     load().catch((err) => setError(err.message));
@@ -123,7 +122,7 @@ export default function SubscriptionDetailPage() {
 
   async function run(path: string, body?: Record<string, unknown>) {
     const paid = path !== "/reset-link" && path !== "/ban" && path !== "/unban";
-    if (inFlight.current || (paid && (!quote?.consent_token || !quote.affordable)) || sessionToken() !== reviewSession) return;
+    if (inFlight.current || (paid && privacy) || (followUp && !paid) || (paid && (!quote?.consent_token || !quote.affordable)) || sessionToken() !== reviewSession) return;
     inFlight.current = true;
     setPending(true);
     setError("");
@@ -132,7 +131,8 @@ export default function SubscriptionDetailPage() {
       const result = await api<Record<string, unknown>>(`/partner/subscriptions/${params.id}${path}`, {
         method: "POST", reviewSession, body: paid ? { ...body, consent_token: quote?.consent_token } : body,
       });
-      if (typeof result.cost_toman === "number") setInfo(`مبلغ کسرشده: ${formatToman(result.cost_toman)}`);
+      setFollowUp("");
+      if (typeof result.cost_toman === "number") setInfo("عملیات مالی با نتیجهٔ قطعی انجام شد.");
       if (typeof result.subscribe_url === "string") {
         setInfo("لینک جدید آماده است.");
         setRow((current) => current ? { ...current, subscribe_url: String(result.subscribe_url) } : current);
@@ -146,7 +146,10 @@ export default function SubscriptionDetailPage() {
         setError("عملیات انجام شد، اما وضعیت تازه دریافت نشد. صفحه را دوباره بارگذاری کنید.");
       });
     } catch (err) {
-      if (err instanceof ApiError && err.code === "financial_consent") {
+      if (err instanceof ApiError && (err.code === "operation_status" || err.status === 0)) {
+        setFollowUp(err.message);
+      } else if (err instanceof ApiError && err.code === "financial_consent") {
+        setFollowUp("");
         setQuote(null);
         setQuoteVersion((version) => version + 1);
       }
@@ -163,7 +166,9 @@ export default function SubscriptionDetailPage() {
     setInfo("");
     try {
       await navigator.clipboard.writeText(url);
-      setInfo("لینک کپی شد.");
+      setCopied(url);
+      window.setTimeout(()=>setCopied(old=>old===url?"":old),1800);
+      setInfo("کپی شد.");
     } catch {
       setError("کپی لینک ممکن نشد.");
     }
@@ -198,7 +203,7 @@ export default function SubscriptionDetailPage() {
   }
 
   const isActive = row.status === "active";
-  const baseDate = row.status === "active" ? row.expired_jalali : todayJalali();
+  const baseDate = row.expired_jalali >= todayJalali() ? row.expired_jalali : todayJalali();
   const statusLabel = STATUS_LABEL[row.status];
 
   const cap = nonnegativeGb(row.traffic_cap_gb);
@@ -216,12 +221,12 @@ export default function SubscriptionDetailPage() {
   const status=<Badge tone={isActive?"ok":row.status.startsWith("banned")?"bad":"warn"}>{statusLabel||row.status}</Badge>;
   const identity=<div className="pc-identity">
     <IconTile name="layers"/>
-    <div className="min-w-0"><bdi dir="ltr" className="break-all font-bold">{row.username}</bdi><p className="pc-quiet">{row.product_name}</p></div>
+    <div className="min-w-0"><bdi dir="ltr" className="break-all font-bold">{row.username}</bdi><Button tone="ghost" onClick={()=>copyLink(row.username)} aria-label="کپی نام کاربری">{copied===row.username?"کپی شد":"کپی"}</Button><p className="pc-quiet">{row.product_name}</p></div>
     <div className="ms-auto">{status}</div>
   </div>;
 
   function selectMode(next:Exclude<Mode,null>) {
-    setMode(next);setEnd("");setGb(row!.traffic_cap_gb);setQuote(null);setError("");setInfo("");setCalendarOpen(false);
+    setMode(next);setFollowUp("");setEnd("");setGb(row!.traffic_cap_gb);setQuote(null);setError("");setInfo("");setCalendarOpen(false);
   }
 
   function confirmAction() {
@@ -238,34 +243,36 @@ export default function SubscriptionDetailPage() {
     const destructive=mode==="delete"||(mode==="ban"&&!row.banned);
     const title=noteOpen?"یادداشت مشتری":modeTitle;
     const quoteBody=<>
+      {privacy&&<Button tone="ghost" onClick={()=>setPrivacy(false)}>نمایش آگاهانهٔ مبلغ و اعتبار برای تأیید</Button>}
       <QuoteBox quote={quote}/>
+      {followUp&&<Banner tone="warn">{followUp}</Banner>}
       {quoteError&&<Banner>{quoteError}</Banner>}
     </>;
     const buttons=<div className="pc-actions-row">
-      <Button tone={destructive?"danger":"primary"} disabled={pending||(!noteOpen&&!neutral&&(!quote?.consent_token||!quote.affordable))}
+      <Button tone={destructive?"danger":"primary"} disabled={pending||(!noteOpen&&!neutral&&(privacy||!quote?.consent_token||!quote.affordable))||(!!followUp&&neutral)}
         onClick={noteOpen?saveNote:confirmAction}>
-        {pending?"در حال اعمال…":noteOpen?"ذخیره یادداشت":mode==="increase"?"تأیید افزایش":mode==="decrease"?"تأیید کاهش":mode==="reset"?"تأیید ریست ترافیک":mode==="link"?"تأیید ریست لینک":mode==="delete"?"تأیید حذف":row.banned?"رفع مسدودی":"مسدود کردن"}
+        {pending?"در حال اعمال…":followUp&&!neutral?"پیگیری همان عملیات":noteOpen?"ذخیره یادداشت":mode==="increase"?"تأیید افزایش":mode==="decrease"?"تأیید کاهش":mode==="reset"?"تأیید ریست ترافیک":mode==="link"?"تأیید ریست لینک":mode==="delete"?"تأیید حذف":row.banned?"رفع مسدودی":"مسدود کردن"}
       </Button>
-      <Button tone="ghost" disabled={pending} onClick={()=>{setMode(null);setNoteOpen(false);setError("");setNote(row.note||"");}}>انصراف</Button>
+      <Button tone="ghost" disabled={pending||!!followUp} onClick={()=>{setMode(null);setNoteOpen(false);setError("");setNote(row.note||"");}}>انصراف</Button>
     </div>;
     return <div className="space-y-4">
       {backLink}
-      <DraftLeaveWarning dirty={noteOpen && !pending && note !== (row.note || "")}/>
+      <DraftLeaveWarning dirty={!pending&&!followUp&&((noteOpen&&note!==(row.note||""))||(changing&&(gb!==row.traffic_cap_gb||!!end)))}/>
       <div className="pc-page-head"><h1 ref={heading} tabIndex={-1}>{title}</h1></div>
       {error&&<Banner>{error}</Banner>}
       {changing ? <div className="pc-grid-two">
         <section className="pc-card pc-form-card">
           <h2 className="pc-section-title">مشخصات جدید</h2>
           <Facts rows={[["سقف فعلی",formatGb(row.traffic_cap_gb)],["انقضای فعلی",<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>]]}/>
-          <Field label="سقف جدید (گیگ)"><input className={inputClass} type="number" min={1} step="1" value={gb} disabled={pending}
+          <Field label="سقف جدید (گیگ)"><input className={inputClass} type="number" min={1} step="0.000001" value={gb} disabled={pending||!!followUp||(mode==="increase"?policy?.allow_increase_gb===false:policy?.allow_decrease_gb===false)}
             onChange={e=>{setQuote(null);setGb(e.target.value);}}/></Field>
           <Field label="تاریخ پایان جدید">
-            <Button tone="ghost" disabled={pending} onClick={()=>setCalendarOpen(!calendarOpen)}><Icon name="calendar"/>
+            <Button tone="ghost" disabled={pending||!!followUp||(mode==="increase"?policy?.allow_increase_days===false:policy?.allow_decrease_days===false)} onClick={()=>setCalendarOpen(!calendarOpen)}><Icon name="calendar"/>
               {end?<bdi dir="ltr">{formatDate(end)}</bdi>:"انتخاب تاریخ"}
             </Button>
-            {mode==="increase"&&<div className="flex flex-wrap gap-2 mt-2">{[31,62,93].map(days=><Button key={days} disabled={pending} tone="soft"
+            {mode==="increase"&&policy?.allow_increase_days!==false&&<div className="flex flex-wrap gap-2 mt-2">{[31,62,93].map(days=><Button key={days} disabled={pending||!!followUp} tone="soft"
               onClick={()=>{setQuote(null);setEnd(addJalaliDays(baseDate,days));}}>+{faDigits(days)} روز</Button>)}</div>}
-            {calendarOpen&&<JalaliDateField value={end} onChange={value=>{if(!pending){setQuote(null);setEnd(value);setCalendarOpen(false);}}}
+            {calendarOpen&&<JalaliDateField value={end} onChange={value=>{if(!pending&&!followUp){setQuote(null);setEnd(value);setCalendarOpen(false);}}}
               minExclusive={mode==="decrease"?todayJalali():baseDate} maxExclusive={mode==="decrease"?row.expired_jalali:undefined}/>}
           </Field>
         </section>
@@ -300,6 +307,7 @@ export default function SubscriptionDetailPage() {
     <PageHead title={tab==="overview"?"جزئیات اشتراک":tab==="usage"?"مصرف و لینک اشتراک":"مدیریت اشتراک"}/>
     {error&&<Banner>{error}</Banner>}
     {info&&<Banner tone="ok">{info}</Banner>}
+    {policy?.sales_suspended&&<Banner tone="warn">فروش برای حساب شما تعلیق شده است. خدمات غیرخریدی مجاز همچنان در دسترس هستند.</Banner>}
     {identity}
     <nav className="pc-tabs" aria-label="بخش‌های اشتراک">
       <button type="button" aria-pressed={tab==="overview"} onClick={()=>setTab("overview")}>نمای کلی</button>
@@ -317,13 +325,14 @@ export default function SubscriptionDetailPage() {
         <Facts rows={[["محصول",row.product_name||"—"],["سقف حجم",formatGb(cap)],["تاریخ انقضا",<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>]]}/>
       </section>
       {action("مصرف و لینک","link",()=>setTab("usage"),"مشاهدهٔ مصرف و کپی لینک")}
+      <ActivityTimeline scope="partner" subscriptionId={row.id}/>
     </> : tab==="usage" ? <>
       <section className="pc-card pc-usage-card" aria-labelledby="subscription-usage">
         <h2 id="subscription-usage" className="pc-section-title">مصرف ترافیک</h2>
         {row.live_error&&<Banner>{row.live_error}</Banner>}
         <div className="pc-usage-meter">
           <div className="pc-usage-caption"><span>{usageLabel}</span>{percent&&<bdi aria-hidden="true">{percent}</bdi>}</div>
-          {usedShare!==null&&percent!==null&&<progress className="pc-progress" max={1} value={Math.min(usedShare,1)} aria-label="سهم حجم مصرف‌شده" aria-valuetext={percent}/>}
+          {usedShare!==null&&percent!==null&&<progress className="pc-progress" data-level={usedShare>=1?"danger":usedShare>=0.8?"warn":"normal"} max={1} value={Math.min(usedShare,1)} aria-label="سهم حجم مصرف‌شده" aria-valuetext={percent}/>}
         </div>
         <Facts rows={[["دانلود",formatGb(row.live_error?null:nonnegativeGb(row.download_gb))],["آپلود",formatGb(row.live_error?null:nonnegativeGb(row.upload_gb))],
           ["حجم باقی‌مانده",formatGb(remaining)],["سقف مصرف",formatGb(cap)]]}/>
@@ -333,7 +342,7 @@ export default function SubscriptionDetailPage() {
         {!row.live_error&&row.subscribe_url ? <>
           <div className="pc-copy-control">
             <input id="subscription-link" className={inputClass} dir="ltr" value={row.subscribe_url} readOnly/>
-            <Button tone="ghost" onClick={()=>copyLink(row.subscribe_url)}><Icon name="copy"/>کپی لینک</Button>
+            <Button tone="ghost" onClick={()=>copyLink(row.subscribe_url)}><Icon name="copy"/>{copied===row.subscribe_url?"کپی شد":"کپی لینک"}</Button>
           </div>
           {row.subscribe_url_fallback&&<p className="pc-quiet">لینک با مسیر استاندارد ساخته شد چون پنل آدرس نداد.</p>}
         </> : <p className="pc-quiet">لینک اشتراک در دسترس نیست.</p>}
@@ -341,17 +350,17 @@ export default function SubscriptionDetailPage() {
     </> : <>
       <section className="pc-card">
         <h2 className="pc-section-title">مدیریت اشتراک</h2>
-        {action("افزایش","plus",()=>selectMode("increase"),"افزایش سقف حجم یا تاریخ پایان")}
-        {action("کاهش","minus",()=>selectMode("decrease"),"کاهش سقف حجم یا تاریخ پایان")}
-        {action("ریست ترافیک","reset",()=>selectMode("reset"))}
-        {action("ریست لینک","link",()=>selectMode("link"))}
+        {action("افزایش","plus",()=>selectMode("increase"),"افزایش سقف حجم یا تاریخ پایان",false,policy?.sales_suspended===true||(policy?.allow_increase_gb===false&&policy?.allow_increase_days===false))}
+        {action("کاهش","minus",()=>selectMode("decrease"),"کاهش سقف حجم یا تاریخ پایان",false,policy?.allow_decrease_gb===false&&policy?.allow_decrease_days===false)}
+        {action("ریست ترافیک","reset",()=>selectMode("reset"),undefined,false,policy?.sales_suspended===true||policy?.allow_reset_traffic===false)}
+        {action("ریست لینک","link",()=>selectMode("link"),undefined,false,policy?.allow_reset_link===false)}
         {action("یادداشت مشتری","note",()=>{setError("");setNoteOpen(true);},row.note?"مشاهده و ویرایش یادداشت":"افزودن یادداشت")}
       </section>
       <section className="pc-card">
         <h2 className="pc-section-title">دسترسی و حذف</h2>
         {action(row.banned?"رفع مسدودی اشتراک":"مسدود کردن اشتراک","ban",()=>selectMode("ban"),
-          row.blocked_by_partner_ban?"این اشتراک به‌خاطر مسدودی همکار بسته شده است.":undefined,!row.banned,row.blocked_by_partner_ban)}
-        {action("حذف اشتراک","trash",()=>selectMode("delete"),undefined,true)}
+          row.blocked_by_partner_ban?"این اشتراک به‌خاطر مسدودی همکار بسته شده است.":undefined,!row.banned,row.blocked_by_partner_ban||(row.banned?policy?.allow_unban===false:policy?.allow_ban===false))}
+        {action("حذف اشتراک","trash",()=>selectMode("delete"),undefined,true,policy?.allow_delete===false)}
       </section>
     </>}
   </div>;
