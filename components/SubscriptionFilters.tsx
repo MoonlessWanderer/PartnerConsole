@@ -7,12 +7,13 @@ import { JalaliDateField, useCalendarDisclosure } from "@/components/JalaliDateF
 import { formatDate } from "@/lib/format";
 import { FinanceOption } from "@/components/FinanceOption";
 
-export const filterKeys = ["product_id", "panel_id", "partner_id", "status", "expiry_from", "expiry_to"] as const;
+export const filterKeys = ["product_id", "panel_id", "partner_id", "status", "expiry_from", "expiry_to", "presence"] as const;
 export function subscriptionQuery(params: URLSearchParams, admin = false) {
   const result = new URLSearchParams();
   for (const key of ["q", "offset", ...filterKeys]) {
     if (key === "partner_id" && !admin) continue;
     const value = params.get(key);
+    if (key === "presence" && value !== "online") continue;
     if (value) result.set(key, value);
   }
   return result;

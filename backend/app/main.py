@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException
 
 from app.core.errors import AppError, EditConflict, SERVICE_ERROR, public_error
 from app.services.consent import ConsentConflict
+from app.services.partner_ban import BanConflict
 from app.core.request_limits import BodyLimitMiddleware
 from app.services.bootstrap import recover_pending_operations, require_database_ready, seed_admin, upgrade_database
 
@@ -85,6 +86,8 @@ async def app_error_handler(_request: Request, exc: AppError):
         return error_response(409, "financial_consent", detail)
     if isinstance(exc, EditConflict):
         return error_response(409, "edit_conflict", detail)
+    if isinstance(exc, BanConflict):
+        return JSONResponse(status_code=409, content={"code": "partner_ban_conflict", "detail": detail, "job": exc.job})
     code = "request_rejected" if exc.status_code < 500 else (
         "operation_status" if detail != SERVICE_ERROR else "service_error"
     )

@@ -22,6 +22,12 @@ class AuthExpired(V2BoardError):
     pass
 
 
+class PanelRateLimited(V2BoardError):
+    def __init__(self, retry_after: str | None):
+        super().__init__("پنل درخواست‌ها را موقتاً محدود کرده است")
+        self.retry_after = retry_after
+
+
 class PanelCredentialsRejected(V2BoardError):
     """The panel definitively refused the stored admin credentials."""
 

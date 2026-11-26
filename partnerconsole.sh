@@ -289,6 +289,7 @@ with tarfile.open(archive, "r:gz") as package:
                 "scripts/domain.sh", "scripts/render-host-templates.sh", "deploy/requirements.lock.txt",
                 "config/api.env.example", "config/web.env.example",
                 "deploy/nginx/partnerconsole.conf", "deploy/systemd/partnerconsole-api.service",
+                "deploy/systemd/partnerconsole-partner-ban.service", "scripts/run-partner-ban-worker.sh",
                 "deploy/systemd/partnerconsole-web.service"}
     if not required.issubset(members):
         sys.exit("The release archive is missing required files.")
@@ -540,6 +541,9 @@ assert_runtime_locked() {
   assert_root_file "$APP_ROOT/stop.sh"
   assert_root_file "$APP_ROOT/restart.sh"
   assert_root_file "$APP_ROOT/scripts/common.sh"
+  if [[ -e "$APP_ROOT/scripts/run-partner-ban-worker.sh" || -L "$APP_ROOT/scripts/run-partner-ban-worker.sh" ]]; then
+    assert_root_file "$APP_ROOT/scripts/run-partner-ban-worker.sh"
+  fi
   assert_root_file "$APP_ROOT/scripts/backup.sh"
   assert_root_file "$APP_ROOT/scripts/bootstrap.sh"
 }
@@ -1377,7 +1381,7 @@ app_running() (
   pp_service_state api 8741 "$uid" || api_state=$?
   pp_service_state web 3741 "$uid" || web_state=$?
   [[ "$api_state" -lt 2 && "$web_state" -lt 2 ]] || return 2
-  [[ "$api_state" == 0 || "$web_state" == 0 ]]
+  [[ "$api_state" == 0 || "$web_state" == 0 ]] || pp_leader_matches partner-ban "$uid"
 )
 
 start_app() {
@@ -1405,16 +1409,14 @@ status_app() {
   run_app status.sh
 }
 logs_app() {
-  if [[ -f "$APP_ROOT/logs/api.log" ]]; then
-    tail -n 40 "$APP_ROOT/logs/api.log"
-  else
-    log "The API log does not exist yet."
-  fi
-  if [[ -f "$APP_ROOT/logs/web.log" ]]; then
-    tail -n 40 "$APP_ROOT/logs/web.log"
-  else
-    log "The web log does not exist yet."
-  fi
+  local service
+  for service in api web partner-ban; do
+    if [[ -f "$APP_ROOT/logs/$service.log" ]]; then
+      tail -n 40 "$APP_ROOT/logs/$service.log"
+    else
+      log "The $service log does not exist yet."
+    fi
+  done
 }
 backup_app() {
   assert_runtime_locked

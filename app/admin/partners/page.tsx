@@ -164,7 +164,155 @@ const partnerFields: EditField<PartnerField>[] = [
   ...profileFields, {key:"sales_suspended",label:"تعلیق فروش",labels:{true:"متوقف",false:"فعال"}},
 ];
 
-function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSubPage}:{initial:PartnerDetail;context:URLSearchParams;initialTab:string;initialSubQuery:string;initialSubPage:number}){
+type BanDirection = "ban" | "unban";
+type BanJob = {
+  id: number;
+  direction: BanDirection | null;
+  state: "discovering" | "running" | "retry_wait" | "attention" | "completed";
+  total: number | null;
+  applied: number;
+  unchanged: number;
+  attention: number;
+  retrying: number;
+  updated_at: string | null;
+  last_error: string | null;
+  can_retry: boolean;
+  issues?: {subscription_id:number; state:"attention"|"retry"; reason:string|null}[];
+};
+type BanStatus = { banned: boolean; job: BanJob | null };
+const banAction = {ban:"مسدود کردن حساب",unban:"رفع مسدودی حساب"};
+const banWarning = {
+  ban:"پس از ثبت، دسترسی همکار بسته می‌شود. اشتراک‌ها به‌تدریج در پس‌زمینه مسدود می‌شوند.",
+  unban:"فقط اشتراک‌هایی باز می‌شوند که به‌خاطر مسدودی همکار بسته شده‌اند. ورود پس از تکمیل عملیات باز می‌شود.",
+};
+const banPhase: Record<BanJob["state"], string> = {
+  discovering:"در حال شمارش اشتراک‌ها", running:"در حال پردازش اشتراک‌ها",
+  retry_wait:"در انتظار تلاش مجدد", attention:"نیازمند بررسی", completed:"عملیات تکمیل شد",
+};
+
+function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
+  base:string; operationId:string; disabled:boolean; token:string|null; onAccountState:(banned:boolean)=>void;
+}) {
+  const [status,setStatus]=useState<BanStatus>();
+  const [readError,setReadError]=useState("");
+  const [writeError,setWriteError]=useState("");
+  const [confirmed,setConfirmed]=useState<BanDirection|null>(null);
+  const [saving,setSaving]=useState(false);
+  const [accepted,setAccepted]=useState<number|null>(null);
+  const [refresh,setRefresh]=useState(0);
+  const [uncertain,setUncertain]=useState(false);
+  const revision=useRef(0);
+  const writeLock=useRef(false);
+  const unknownWrite=useRef<{direction:BanDirection; previousId?:number; retryId?:number}|null>(null);
+  const endpoint=base+"/ban-job";
+  const statusPath=operationId?`${endpoint}?operation_id=${operationId}`:endpoint;
+  const install=useRef(onAccountState);
+  useEffect(()=>{install.current=onAccountState;},[onAccountState]);
+
+  useEffect(()=>{
+    let disposed=false;
+    let reading=false;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    let delay=3000;
+
+    async function check(){
+      if(disposed||reading||writeLock.current||document.hidden)return;
+      reading=true;
+      const started=revision.current;
+      let again=false;
+      try {
+        const current=await api<BanStatus>(statusPath,{reviewSession:token});
+        if(disposed||revision.current!==started)return;
+        setStatus(current);install.current(current.banned);setReadError("");setUncertain(false);
+        const unknown=unknownWrite.current;
+        if(unknown&&current.job?.direction===unknown.direction&&
+          (unknown.retryId===undefined?current.job.id!==unknown.previousId:current.job.id===unknown.retryId&&current.job.state!=="attention")){
+          setAccepted(current.job.id);setWriteError("");
+        }
+        unknownWrite.current=null;
+        again=Boolean(current.job&&!["completed","attention"].includes(current.job.state));
+        delay=3000;
+      } catch(err){
+        if(disposed||revision.current!==started)return;
+        setReadError(err instanceof Error?err.message:"وضعیت عملیات دریافت نشد.");
+        again=true;delay=Math.min(delay*2,30000);
+      } finally {
+        reading=false;
+        if(again&&!disposed&&!document.hidden)timer=setTimeout(check,delay);
+      }
+    }
+
+    function onVisibility(){clearTimeout(timer);void check();}
+    document.addEventListener("visibilitychange",onVisibility);
+    void check();
+    return ()=>{disposed=true;clearTimeout(timer);document.removeEventListener("visibilitychange",onVisibility);};
+  },[statusPath,token,refresh]);
+
+  async function submit(direction:BanDirection,jobId?:number){
+    if(disabled||writeLock.current||uncertain)return;
+    writeLock.current=true;revision.current++;setSaving(true);setWriteError("");
+    try {
+      const path=jobId===undefined?`${base}/${direction}`:`${endpoint}/${jobId}/retry`;
+      const result=await api<BanStatus&{job_id:number}>(path,{method:"POST",body:{mode:"background"},reviewSession:token});
+      setStatus(result);install.current(result.banned);setAccepted(result.job_id);setConfirmed(null);setReadError("");
+    } catch(err){
+      const message=err instanceof Error?err.message:"ثبت عملیات ناموفق بود.";
+      setWriteError(message);
+      if(err instanceof ApiError&&(err.status===0||err.status>=500||err.status===409)){
+        if(err.status===0||err.status>=500)unknownWrite.current={direction,previousId:status?.job?.id,retryId:jobId};
+        setUncertain(true);setConfirmed(null);
+      }
+    } finally {
+      writeLock.current=false;setSaving(false);setRefresh(value=>value+1);
+    }
+  }
+
+  const job=status?.job;
+  const direction=status?.banned?"unban":"ban";
+  const active=job&&job.state!=="completed";
+  const done=job?job.applied+job.unchanged:0;
+  const totalLabel=job?.state==="discovering"?"در حال شمارش":"نامشخص";
+  return <div className="space-y-2">
+    <h3 className="font-bold text-sm">مسدودی حساب</h3>
+    {job&&<div id={`partner-ban-${job.id}`} className="space-y-2" aria-label="پیشرفت مسدودی حساب">
+      <div role="status" className="flex flex-wrap items-center gap-2">
+        <Badge tone={job.state==="completed"?"ok":"warn"}>{banPhase[job.state]}</Badge>
+        <span>{job.direction?banAction[job.direction]:"عملیات قدیمی"} · شمارهٔ {formatInt(job.id)}</span>
+      </div>
+      {active&&<p className="pc-quiet">{job.direction==="ban"?"دسترسی همکار مسدود است. رفع مسدودی پس از تعیین تکلیف همین عملیات ممکن می‌شود.":job.direction==="unban"?"دسترسی همکار تا تکمیل رفع مسدودی بسته می‌ماند.":"جهت عملیات قدیمی نیازمند بررسی است."}</p>}
+      {job.total!==null&&job.total>0&&<progress className="w-full" aria-label="پیشرفت پردازش اشتراک‌ها" value={done} max={job.total}/>}
+      <Facts rows={[
+        ["تمام‌شده / کل",`${formatInt(done)} / ${job.total===null?totalLabel:formatInt(job.total)}`],
+        ["تغییرکرده / بدون نیاز به تغییر",`${formatInt(job.applied)} / ${formatInt(job.unchanged)}`],
+        ["باقی‌مانده",job.total===null?totalLabel:formatInt(job.total-done)],
+        ["در انتظار تلاش / نیازمند بررسی",`${formatInt(job.retrying)} / ${formatInt(job.attention)}`],
+        ["آخرین پیشرفت",job.updated_at?new Date(job.updated_at).toLocaleString("fa-IR",{dateStyle:"short",timeStyle:"short"}):"—"],
+      ]}/>
+      {job.last_error&&<Banner tone="warn">{job.last_error}</Banner>}
+      {!!job.issues?.length&&<details className="pc-quiet">
+        <summary className="cursor-pointer">نمونهٔ اشتراک‌های نیازمند پیگیری</summary>
+        <ul className="list-disc ps-6">
+          {job.issues.map(issue=><li key={issue.subscription_id}>اشتراک {formatInt(issue.subscription_id)} · {issue.reason||(issue.state==="attention"?"نیازمند بررسی":"در انتظار تلاش مجدد")}</li>)}
+        </ul>
+      </details>}
+      {job.can_retry&&job.direction&&<Button tone="ghost" disabled={disabled||saving||uncertain} onClick={()=>{if(job.direction)void submit(job.direction,job.id);}}>ادامهٔ همین عملیات</Button>}
+    </div>}
+    {active&&accepted===job.id&&<p className="pc-quiet">عملیات پذیرفته شد و در پس‌زمینه ادامه دارد.</p>}
+    {!status&&!readError&&<p className="pc-quiet">در حال دریافت وضعیت عملیات…</p>}
+    {readError&&<><Banner tone="warn">{status?"آخرین وضعیت ثبت‌شده نمایش داده می‌شود. ":""}{readError}</Banner><Button tone="ghost" onClick={()=>setRefresh(value=>value+1)}>دریافت دوبارهٔ وضعیت</Button></>}
+    {writeError&&!confirmed&&<Banner>{writeError}</Banner>}
+    {operationId?<ActionLink href={`${base}/access`} secondary>وضعیت جاری حساب</ActionLink>:status&&!active&&<><p className="pc-quiet">{banWarning[direction]}</p><Button tone={status.banned?"ghost":"danger"} disabled={disabled||saving||uncertain||Boolean(readError)} onClick={()=>{setWriteError("");setConfirmed(direction);}}>{banAction[direction]}</Button></>}
+    {confirmed&&<Modal title={banAction[confirmed]} error={writeError} onClose={()=>{if(!saving)setConfirmed(null);}}>
+      <Banner tone="warn">{banWarning[confirmed]}</Banner>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Button tone={confirmed==="ban"?"danger":"primary"} disabled={disabled||saving||Boolean(active)||direction!==confirmed} onClick={()=>void submit(confirmed)}>{saving?"در حال ثبت…":"تأیید"}</Button>
+        <Button tone="ghost" disabled={saving} onClick={()=>setConfirmed(null)}>انصراف</Button>
+      </div>
+    </Modal>}
+  </div>;
+}
+
+function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSubPage,operationId}:{initial:PartnerDetail;context:URLSearchParams;initialTab:string;initialSubQuery:string;initialSubPage:number;operationId:string}){
   const [selected,setSelected]=useState(initial);
   const [profile,setProfile]=useState(() => partnerDraft(initial));
   const [tab,setTab]=useState(tabs.some(t=>t.id===initialTab)?initialTab:"profile");
@@ -173,7 +321,7 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [pending,setPending]=useState(false);
-  const [confirm,setConfirm]=useState<"sales"|"ban"|null>(null);
+  const [confirm,setConfirm]=useState(false);
   const locked=useRef(false);
   const base=root+"/"+selected.id,suffix=querySuffix(context);
   const reviewSession=useRef(sessionToken());
@@ -199,7 +347,7 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
     catch(err){
       if (isEditConflict(err)) {
         if (intendedSales !== undefined) setProfile(old=>({...old,sales_suspended:intendedSales}));
-        setConfirm(null);
+        setConfirm(false);
         void review.load(err.message);
       } else setError(err instanceof Error?err.message:"عملیات ناموفق بود.");
     }
@@ -224,26 +372,12 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
   }
 
   function changeState(){
-    if(confirm==="sales"){
-      const intendedSales=retrySales?profile.sales_suspended:!selected.sales_suspended;
-      void mutation(async()=>{
-        const saved=await api<PartnerDetail>(base,{method:"PATCH",body:{version:selected.version,sales_suspended:intendedSales},reviewSession:reviewSession.current});
-        const keep=changedEditFields(baseline,profile,profileFields);
-        installPartner(saved);setProfile({...partnerDraft(saved),...keep});setConfirm(null);setNotice("وضعیت فروش تغییر کرد.");
-      },intendedSales);
-    } else if(confirm==="ban")void mutation(async()=>{
-      await api(base+(selected.banned?"/unban":"/ban"),{method:"POST",reviewSession:reviewSession.current});
-      setConfirm(null);setNotice("وضعیت مسدودی حساب تغییر کرد.");
-      try{
-        const latest=await api<PartnerDetail>(base,{reviewSession:reviewSession.current});
-        if(latest.version!==selected.version && Object.keys(changedEditFields(baseline,profile,partnerFields)).length){
-          void review.load("مشخصات همکار هم تغییر کرده است؛ نسخهٔ تازه را بررسی کنید.",latest);
-        } else {
-          if(latest.version!==selected.version)setProfile(partnerDraft(latest));
-          installPartner(latest);
-        }
-      } catch{setError("وضعیت حساب تغییر کرد اما بارگیری مجدد ممکن نشد. صفحه را دوباره باز کنید.");}
-    });
+    const intendedSales=retrySales?profile.sales_suspended:!selected.sales_suspended;
+    void mutation(async()=>{
+      const saved=await api<PartnerDetail>(base,{method:"PATCH",body:{version:selected.version,sales_suspended:intendedSales},reviewSession:reviewSession.current});
+      const keep=changedEditFields(baseline,profile,profileFields);
+      installPartner(saved);setProfile({...partnerDraft(saved),...keep});setConfirm(false);setNotice("وضعیت فروش تغییر کرد.");
+    },intendedSales);
   }
 
   function applyLatest(latest: PartnerDetail, choices: EditChoices<PartnerField>) {
@@ -262,7 +396,7 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
     <div className="pc-identity flex-wrap">
       <span className="pc-avatar">{(selected.display_name||selected.username)[0]?.toUpperCase()}</span>
       <div className="min-w-0"><bdi dir="ltr" className="break-all font-bold">{selected.username}</bdi><div className="pc-quiet">شناسهٔ {formatInt(selected.id)}</div></div>
-      <div className="ms-auto flex items-center flex-wrap gap-2"><PartnerBadge partner={selected}/>{selected.banned&&selected.sales_suspended&&<Badge tone="warn">فروش متوقف</Badge>}<Button tone="ghost" disabled={blocked} onClick={()=>setConfirm("sales")}>{retrySales?"بررسی دوبارهٔ تغییر فروش":selected.sales_suspended?"ازسرگیری فروش":"تعلیق فروش"}</Button></div>
+      <div className="ms-auto flex items-center flex-wrap gap-2"><PartnerBadge partner={selected}/>{selected.banned&&selected.sales_suspended&&<Badge tone="warn">فروش متوقف</Badge>}<Button tone="ghost" disabled={blocked} onClick={()=>setConfirm(true)}>{retrySales?"بررسی دوبارهٔ تغییر فروش":selected.sales_suspended?"ازسرگیری فروش":"تعلیق فروش"}</Button></div>
     </div>
     <div className="pc-card grid grid-cols-1 sm:grid-cols-3 gap-3">
       <div><p className="pc-quiet">موجودی تومان</p><strong><Money value={selected.balance_toman}/></strong></div>
@@ -286,11 +420,8 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
         <section className="pc-card space-y-4">
           <h2 className="pc-section-title">اطلاعات حساب</h2>
           <Facts rows={[["تاریخ عضویت",formatDate(selected.created_jalali)],["وضعیت فروش",selected.sales_suspended?"متوقف":"فعال"],["وضعیت حساب",selected.banned?"مسدود":"فعال"]]}/>
-          <div className="space-y-2">
-            <h3 className="font-bold text-sm">مسدودی حساب</h3>
-            <p className="pc-quiet">{selected.banned?"رفع مسدودی فقط اشتراک‌هایی را باز می‌کند که به دلیل مسدودی همکار متوقف شده‌اند.":"مسدودی حساب ورود همکار و اشتراک‌های باز او را می‌بندد. این اقدام با تعلیق فروش متفاوت است."}</p>
-            <Button tone={selected.banned?"ghost":"danger"} disabled={blocked} onClick={()=>setConfirm("ban")}>{selected.banned?"رفع مسدودی حساب":"مسدود کردن حساب"}</Button>
-          </div>
+          {tab==="profile"&&<PartnerBanControl key={operationId} base={base} operationId={operationId} disabled={blocked||confirm} token={reviewSession.current}
+            onAccountState={banned=>setSelected(previous=>previous.banned===banned?previous:{...previous,banned})}/>}
         </section>
       </div>
     </div>
@@ -307,9 +438,9 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
     </div>
     <div id="partner-panel-subscriptions" hidden={tab!=="subscriptions"} role="tabpanel" aria-labelledby="partner-tab-subscriptions">{visited.has("subscriptions")&&<PartnerSubscriptions partnerId={selected.id} context={context} initialQuery={initialSubQuery} initialPage={initialSubPage}/>}</div>
     <div id="partner-panel-security" hidden={tab!=="security"} role="tabpanel" aria-labelledby="partner-tab-security">{visited.has("security")&&<PartnerSecurity partnerId={selected.id}/>}</div>
-    {confirm&&<Modal title={confirm==="sales"?(selected.sales_suspended?"ازسرگیری فروش":"تعلیق فروش"):(selected.banned?"رفع مسدودی حساب":"مسدودی حساب")} error={error} onClose={()=>{if(!pending)setConfirm(null);}}>
-      <Banner tone="warn">{confirm==="sales"?(selected.sales_suspended?"خریدهای جدید دوباره طبق مجوزها و دسترسی محصولات قابل انجام خواهند بود.":"ساخت، افزایش، تمدید و خرید جدید با تومان یا اعتبار محصول متوقف می‌شود. سرویس مشتریان قطع نمی‌شود و مدیریت غیرخریدی طبق مجوزها باقی می‌ماند."):(selected.banned?"فقط اشتراک‌هایی باز می‌شوند که به‌خاطر مسدودی همکار بسته شده‌اند.":"مسدودی حساب ورود همکار و اشتراک‌های باز او را می‌بندد.")}</Banner>
-      <div className="mt-4 flex gap-2 flex-wrap"><Button disabled={blocked} tone={confirm==="ban"&&!selected.banned?"danger":"primary"} onClick={changeState}>{pending?"در حال ثبت…":"تأیید"}</Button><Button disabled={blocked} tone="ghost" onClick={()=>setConfirm(null)}>انصراف</Button></div>
+    {confirm&&<Modal title={selected.sales_suspended?"ازسرگیری فروش":"تعلیق فروش"} error={error} onClose={()=>{if(!pending)setConfirm(false);}}>
+      <Banner tone="warn">{selected.sales_suspended?"خریدهای جدید دوباره طبق مجوزها و دسترسی محصولات قابل انجام خواهند بود.":"ساخت، افزایش، تمدید و خرید جدید با تومان یا اعتبار محصول متوقف می‌شود. سرویس مشتریان قطع نمی‌شود و مدیریت غیرخریدی طبق مجوزها باقی می‌ماند."}</Banner>
+      <div className="mt-4 flex gap-2 flex-wrap"><Button disabled={blocked} onClick={changeState}>{pending?"در حال ثبت…":"تأیید"}</Button><Button disabled={blocked} tone="ghost" onClick={()=>setConfirm(false)}>انصراف</Button></div>
     </Modal>}
   </div>;
 }
@@ -419,6 +550,8 @@ function DetailRoute({id}:{id:string}){
   const context=partnerContext(params);
   const wallet=pathname===base+"/wallet",adjust=pathname===base+"/credits/adjust";
   const initialTab=pathname===base+"/credits"?"finance":pathname===base+"/access"?"profile":params.get("tab")||"profile";
+  const suppliedOperation=params.get("operation_id")||"";
+  const operationId=/^[1-9]\d{0,9}$/.test(suppliedOperation)?suppliedOperation:"";
   const [data,setData]=useState<PartnerDetail|null>(null);
   const [error,setError]=useState("");
   useEffect(()=>{
@@ -428,7 +561,7 @@ function DetailRoute({id}:{id:string}){
   },[base]);
   if(!data)return <div className="space-y-4"><PageHead title="همکار" back={{href:root+querySuffix(context),label:"همکاران"}}/>{error?<Banner>{error}</Banner>:<ManagementLoading label="در حال دریافت حساب…"/>}</div>;
   return wallet||adjust?<Adjustment key={base+pathname} initial={data} context={context} wallet={wallet} initialProduct={Number(params.get("product"))}/>:
-    <PartnerDetailForm key={base} initial={data} context={context} initialTab={initialTab} initialSubQuery={params.get("sub_q")||""} initialSubPage={Number(params.get("sub_page")||"1")}/>;
+    <PartnerDetailForm key={base} initial={data} context={context} initialTab={initialTab} initialSubQuery={params.get("sub_q")||""} initialSubPage={Number(params.get("sub_page")||"1")} operationId={operationId}/>;
 }
 export default function PartnersPage(){
   const params=useParams<{id?:string}>(),pathname=usePathname();

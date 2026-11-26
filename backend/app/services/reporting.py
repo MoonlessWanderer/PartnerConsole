@@ -12,7 +12,7 @@ import hashlib
 import hmac
 import json
 
-from sqlalchemy import String, Numeric, Integer, and_, case, cast, func, literal, or_, select, union_all
+from sqlalchemy import String, Numeric, Integer, and_, case, cast, func, literal, or_, select, true, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -33,6 +33,8 @@ from app.services.product_policy import EffectivePolicy
 PURCHASES = ("create", "increase", "reset_traffic")
 REFUNDS = ("decrease", "delete")
 NOTIFY_STATUSES = ("attention", "completed", "failed", "closed")
+METRIC_COUNTS = ("orders", "missing_details")
+METRIC_AMOUNTS = ("toman", "credit_gb", "credit_days", "refund_gb", "refund_days")
 
 
 def period(start: str | None, end: str | None, *, default_days: int = 30):
@@ -108,13 +110,10 @@ def _metrics_columns(db):
     ]
 
 
-def _metrics(row):
-    return {
-        "orders": int(row.orders), "toman": _number(row.toman),
-        "credit_gb": _number(row.credit_gb), "credit_days": _number(row.credit_days),
-        "refund_gb": _number(row.refund_gb), "refund_days": _number(row.refund_days),
-        "missing_details": int(row.missing_details),
-    }
+def _metrics(row, *, prefix=""):
+    return {"orders": int(row[prefix + "orders"]),
+            **{name: _number(row[prefix + name]) for name in METRIC_AMOUNTS},
+            "missing_details": int(row[prefix + "missing_details"])}
 
 
 def _payload(op: PanelOperation) -> dict:
@@ -157,12 +156,38 @@ def _safe_date(timestamp):
         return None
 
 
-def _report_groups(db, identity, name, model, filters, limit, offset):
-    domain = select(identity).select_from(PanelOperation).join(model, model.id == identity).where(*filters)
-    total = db.scalar(domain.with_only_columns(func.count(func.distinct(identity))))
-    query = domain.with_only_columns(identity.label("id"), name.label("name"), *_metrics_columns(db))
-    rows = db.execute(query.group_by(identity, name).order_by(identity).limit(limit).offset(offset))
-    return [{"id": row.id, "name": row.name, **_metrics(row)} for row in rows], int(total or 0)
+def _report_products_and_totals(db, filters, search, limit, offset):
+    names = (*METRIC_COUNTS, *METRIC_AMOUNTS)
+    # Fold the journal once. The product search and pagination apply only to
+    # group rows. The total and the product page read the same statement snapshot.
+    rollup = select(PanelOperation.product_id.label("id"), func.count().label("operation_total"),
+                    *_metrics_columns(db)).where(*filters).group_by(PanelOperation.product_id).cte("report_product_rollup")
+    products = select(rollup.c.id, Product.name, *(rollup.c[name] for name in names)).join(Product, Product.id == rollup.c.id)
+    if search:
+        products = products.where(contains_text(Product.name, search))
+    page = products.order_by(rollup.c.id).limit(limit).offset(offset).subquery()
+    product_count = select(func.count()).select_from(products.subquery()).scalar_subquery().label("product_total")
+    totals = select(*(func.coalesce(func.sum(rollup.c[name]), 0).label(f"scope_{name}") for name in names),
+                    func.coalesce(func.sum(rollup.c.operation_total), 0).label("total"), product_count).subquery()
+    rows = db.execute(select(totals, page).select_from(totals.outerjoin(page, true())).order_by(page.c.id)).mappings().all()
+    first = rows[0]
+    items = [{"id": row["id"], "name": row["name"], **_metrics(row)} for row in rows if row["id"] is not None]
+    return _metrics(first, prefix="scope_"), int(first["total"]), items, int(first["product_total"])
+
+
+def _report_partner_groups(db, filters, search, limit, offset):
+    has_entries = select(literal(1)).where(PanelOperation.partner_id == Partner.id, *filters).exists()
+    domain = select(Partner.id, Partner.username.label("name")).where(has_entries)
+    if search:
+        domain = domain.where(partner_search(search))
+    total = db.scalar(domain.with_only_columns(func.count(), maintain_column_froms=True))
+    page = domain.order_by(Partner.id).limit(limit).offset(offset).subquery()
+    # The page contains only IDs and display names. Evaluate historical JSON
+    # only for members of that page, through the partner/date index.
+    query = (select(page, *_metrics_columns(db)).join(PanelOperation, PanelOperation.partner_id == page.c.id)
+             .where(*filters).group_by(page.c.id, page.c.name).order_by(page.c.id))
+    rows = db.execute(query).mappings()
+    return [{"id": row["id"], "name": row["name"], **_metrics(row)} for row in rows], int(total or 0)
 
 
 def report(db: Session, owner: int | None, product_id: int | None, start: str | None, end: str | None, limit: int, offset: int, *,
@@ -171,19 +196,15 @@ def report(db: Session, owner: int | None, product_id: int | None, start: str | 
     left, right, dates = period(start, end)
     base = [*_op_filters(owner, product_id), PanelOperation.created_at >= left, PanelOperation.created_at < right]
     definite = [*base, PanelOperation.status == "completed", PanelOperation.kind.in_((*PURCHASES, *REFUNDS))]
-    metrics = _metrics(db.execute(select(*_metrics_columns(db)).where(*definite)).one())
-    product_filters = [*definite, contains_text(Product.name, product_q.strip())] if product_q.strip() else definite
-    products, product_total = _report_groups(db, PanelOperation.product_id, Product.name, Product, product_filters, product_limit, product_offset)
+    metrics, total, products, product_total = _report_products_and_totals(db, definite, product_q.strip(), product_limit, product_offset)
     partners, partner_total = [], 0
     if admin:
-        partner_filters = [*definite, partner_search(partner_q.strip())] if partner_q.strip() else definite
-        partners, partner_total = _report_groups(db, PanelOperation.partner_id, Partner.username, Partner, partner_filters, partner_limit, partner_offset)
+        partners, partner_total = _report_partner_groups(db, definite, partner_q.strip(), partner_limit, partner_offset)
     adjustment_filter = [*_ledger_filters(owner, product_id), WalletLedger.reason == "admin_adjust", WalletLedger.created_at >= left, WalletLedger.created_at < right]
     adjustments = db.execute(select(WalletLedger.asset, func.sum(case((WalletLedger.amount > 0, WalletLedger.amount), else_=0)).label("added"),
         func.sum(case((WalletLedger.amount < 0, -WalletLedger.amount), else_=0)).label("removed"))
         .where(*adjustment_filter).group_by(WalletLedger.asset)).all()
     rows = db.scalars(select(PanelOperation).where(*definite).order_by(PanelOperation.created_at.desc(), PanelOperation.id.desc()).limit(limit).offset(offset)).all()
-    total = db.scalar(select(func.count()).select_from(PanelOperation).where(*definite)) or 0
     excluded = db.scalar(select(func.count()).select_from(PanelOperation).where(*base, PanelOperation.kind.in_((*PURCHASES, *REFUNDS)), PanelOperation.status != "completed")) or 0
     return {"period": dates, "metrics": metrics, "products": products, "product_total": product_total,
             "partners": partners, "partner_total": partner_total,

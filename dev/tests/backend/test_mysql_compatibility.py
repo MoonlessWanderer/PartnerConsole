@@ -181,7 +181,7 @@ def test_full_sqlite_chain_matches_metadata_and_preserves_decimal_and_persian(tm
             assert db.get(Partner, partner.id).balance_toman == 3_000_000_000
             db.expire_all()
             assert product.name == 'آزمایش فارسی\u200c 🙂'
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0009_account_notices'
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0010_partner_ban_jobs'
             assert product.price_per_gb == 1000
             assert db.scalar(select(PartnerProductCredit.credit_gb)) == Decimal("1.234567")
     finally:

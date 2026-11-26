@@ -1,157 +1,224 @@
-"""Durable, forward-only partner ban batches using the existing operation journal.
-
-Keep login disabled until every unban has completed. A failed or ambiguous
-remote call stays pending; retry repeats only an idempotent target update.
-No wallet changes or compensating remote calls are made by this service.
-"""
+"""Accept partner blocking intents and expose their durable checkpoints."""
 
 import json
-import logging
+import re
+import time
+from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from app.core.errors import AppError
 from app.core.timeutil import utcnow
-from app.models import Panel, PanelOperation, Partner, Subscription
-from app.services import money_sync as sync
+from app.models import Panel, PanelOperation, Partner, PartnerBanJob, PartnerBanTarget, Product, Subscription
 
-logger = logging.getLogger("partner.billing")
+ACTIVE = ("pending", "attention")
+BUSY = "تغییر مسدودی همکار ناتمام است؛ ابتدا همان عملیات را ادامه دهید"
+LEGACY_ERROR = "هویت یا پیشرفت عملیات قدیمی قابل تأیید نیست"
+MODE_REQUIRED = "برای ثبت ایمن تغییر مسدودی، صفحه را تازه‌سازی کرده و وضعیت عملیات را بررسی کنید."
+
+
+class BanConflict(AppError):
+    def __init__(self, job):
+        super().__init__(BUSY, 409)
+        self.job = job
+
+
+def _iso(value):
+    if value is None:
+        return None
+    return value.replace(tzinfo=timezone.utc).isoformat() if value.tzinfo is None else value.isoformat()
+
+
+def now_ms():
+    return time.time_ns() // 1_000_000
 
 
 def pending_batch(db, partner_id):
-    return db.scalar(select(PanelOperation).where(
+    return db.scalar(select(PanelOperation.id).where(
         PanelOperation.partner_id == partner_id,
         PanelOperation.kind == "partner_ban",
-        PanelOperation.status == "pending",
-    ))
+        PanelOperation.status.in_(ACTIVE),
+    ).limit(1))
 
 
 def ensure_no_partner_ban(db, partner_id):
     if pending_batch(db, partner_id) is not None:
-        raise AppError("تغییر مسدودی همکار ناتمام است؛ ابتدا همان عملیات را ادامه دهید", 409)
+        raise AppError(BUSY, 409)
 
 
-def perform_partner_ban(db, *, partner_id, banned, actor, gateway_factory):
-    from app.services import subscriptions as subs
+def _legacy_payload(op):
+    try:
+        data = json.loads(op.payload)
+        if not isinstance(data, dict) or type(data["banned"]) is not bool:
+            return {}
+        return data
+    except (KeyError, ValueError, TypeError, RecursionError):
+        return {}
 
-    partner = subs.lock_partner_row(db, partner_id, allow_banned=True)
-    pending = pending_batch(db, partner_id)
-    if pending is not None:
-        if bool(json.loads(pending.payload)["banned"]) != banned:
-            raise AppError("ابتدا عملیات ناتمام مسدودی همکار را تکمیل کنید", 409)
-        op_id = pending.id
-        sync._release_lock(db)
-        return drive_partner_ban(db, op_id, gateway_factory)
-    # A money operation already in flight must settle before taking snapshots.
+
+def _legacy_view(db, operation_id):
+    return db.execute(select(
+        PanelOperation.id, PanelOperation.partner_id, PanelOperation.status, PanelOperation.updated_at,
+        func.substr(PanelOperation.payload, 1, 64).label("prefix"),
+    ).where(PanelOperation.id == operation_id, PanelOperation.kind == "partner_ban")).one_or_none()
+
+
+def _legacy_direction(op):
+    # The legacy writer always wrote the banned key first. Read a bounded
+    # prefix here; full validation belongs to the importer.
+    match = re.match(r'\s*\{\s*"banned"\s*:\s*(true|false)\s*[,}]', op.prefix)
+    return match[1] == "true" if match else None
+
+
+def job_view(job, op):
+    if job is None:
+        banned = _legacy_direction(op)
+        direction = "ban" if banned is True else "unban" if banned is False else None
+        return {
+            "id": op.id, "partner_id": op.partner_id, "direction": direction,
+            "state": "attention" if op.status == "attention" or direction is None else
+                     "completed" if op.status == "completed" else "discovering",
+            "total": None, "applied": 0, "unchanged": 0, "attention": 0, "retrying": 0,
+            "requests": 0, "updated_at": _iso(op.updated_at), "next_attempt_at": None,
+            "last_error": LEGACY_ERROR if direction is None else None, "can_retry": False,
+        }
+    return {
+        "id": job.operation_id,
+        "partner_id": job.partner_id,
+        "direction": "ban" if job.banned else "unban",
+        "state": job.state,
+        "total": job.total if job.state != "discovering" else None,
+        "applied": job.applied,
+        "unchanged": job.unchanged,
+        "attention": job.attention,
+        "retrying": job.retrying,
+        "requests": job.requests,
+        "updated_at": _iso(job.updated_at),
+        "next_attempt_at": _iso(datetime.fromtimestamp(job.ready_at / 1000, timezone.utc))
+            if job.state == "retry_wait" else None,
+        "last_error": job.last_error,
+        "can_retry": job.state == "attention" and job.attention > 0,
+    }
+
+
+def status_for_partner(db, partner_id, operation_id=None):
+    partner = db.get(Partner, partner_id)
+    if partner is None:
+        raise AppError("همکار پیدا نشد", 404)
+    # Common reads stay O(1) and never hydrate journal payloads.
+    if operation_id is not None:
+        job = db.get(PartnerBanJob, operation_id)
+        op = None if job else _legacy_view(db, operation_id)
+        owner_id = job.partner_id if job else op.partner_id if op else None
+        if owner_id != partner_id:
+            raise AppError("عملیات پیدا نشد", 404)
+        return {"banned": bool(partner.banned), "job": job_view(job, op)}
+    job = db.scalar(select(PartnerBanJob).where(PartnerBanJob.partner_id == partner_id)
+                    .order_by(PartnerBanJob.operation_id.desc()).limit(1))
+    legacy_id = pending_batch(db, partner_id)
+    if legacy_id is not None and (job is None or job.operation_id != legacy_id):
+        return {"banned": bool(partner.banned), "job": job_view(None, _legacy_view(db, legacy_id))}
+    return {"banned": bool(partner.banned), "job": job_view(job, None) if job else None}
+
+
+def _accepted(partner, job, op=None):
+    view = job_view(job, op)
+    return {
+        "id": partner.id, "banned": bool(partner.banned),
+        "job_id": view["id"], "job": view,
+        "status_url": f"/admin/partners/{partner.id}/ban-job",
+    }
+
+
+def _lock_panel_identities(db, partner_id):
+    from app.services.product_policy import row_lock
+
+    panel_ids = select(Product.panel_id).join(Subscription).where(Subscription.partner_id == partner_id)
+    # The locks serialize acceptance with rare origin/secure-route changes.
+    # Hydrate only panel ids. The subscription boundary is independent.
+    db.scalars(row_lock(db, select(Panel.id).where(Panel.id.in_(panel_ids)).order_by(Panel.id))).all()
+
+
+def ensure_panel_destination_can_change(db, panel_id):
+    owner_ids = select(Subscription.partner_id).join(Product).where(Product.panel_id == panel_id)
+    if db.scalar(select(PanelOperation.id).where(
+        PanelOperation.partner_id.in_(owner_ids),
+        PanelOperation.kind == "partner_ban",
+        PanelOperation.status.in_(ACTIVE),
+    ).limit(1)) is not None:
+        raise AppError("نشانی این پنل تا تعیین تکلیف مسدودی همکاران قابل تغییر نیست", 409)
+
+
+def accept(db, *, partner_id, banned, actor):
+    from app.services.subscriptions import lock_partner_row
+
+    partner = lock_partner_row(db, partner_id, allow_banned=True)
+    current_id = pending_batch(db, partner_id)
+    if current_id is not None:
+        current = db.get(PartnerBanJob, current_id)
+        op = None if current else _legacy_view(db, current_id)
+        direction = current.banned if current else _legacy_direction(op)
+        if direction is not banned:
+            raise BanConflict(job_view(current, op))
+        return _accepted(partner, current, op)
+
     if db.scalar(select(PanelOperation.id).where(
         PanelOperation.partner_id == partner_id,
-        PanelOperation.status.in_(("pending", "attention")),
+        PanelOperation.kind != "partner_ban",
+        PanelOperation.status.in_(ACTIVE),
     ).limit(1)) is not None:
         raise AppError("ابتدا عملیات ناتمام همکار را تعیین تکلیف کنید", 409)
-    rows = db.scalars(select(Subscription).where(
-        Subscription.partner_id == partner_id
-    ).order_by(Subscription.id)).all()
-    targets = []
-    for sub in rows:
-        if (banned and sub.banned) or (not banned and not sub.blocked_by_partner_ban):
-            continue
-        subs._ensure_panel(sub.product)
-        holder, view, plan_id, _previous = subs._ban_holder(sub)
-        targets.append(dict(
-            sub_id=sub.id, panel_id=sub.product.panel_id,
-            username=holder.username, v2_user_id=holder.v2_user_id,
-            traffic_cap_gb=str(holder.traffic_cap_gb), expired_at=holder.expired_at,
-            email_domain=view.email_domain, plan_id=plan_id, done=False,
-        ))
-    if not targets:
-        partner.banned = banned
-        partner.updated_at = utcnow()
-        db.commit()
-        return partner
+
+    latest = db.scalar(select(PartnerBanJob).where(PartnerBanJob.partner_id == partner_id)
+                       .order_by(PartnerBanJob.operation_id.desc()).limit(1))
+    if latest and latest.state == "completed" and latest.banned == banned and partner.banned == banned:
+        return _accepted(partner, latest)
+
+    _lock_panel_identities(db, partner_id)
+    boundary = db.scalar(select(func.max(Subscription.id)).where(Subscription.partner_id == partner_id)) or 0
     op = PanelOperation(
-        partner_id=partner_id, product_id=rows[0].product_id,
-        subscription_id=None, kind="partner_ban", status="pending",
-        payload=json.dumps(dict(banned=banned, targets=targets,
-                                actor_type=actor.type, actor_id=actor.id), ensure_ascii=False),
+        partner_id=partner_id, product_id=None, subscription_id=None, kind="partner_ban", status="pending",
+        payload=json.dumps({"banned": banned, "actor_type": actor.type, "actor_id": actor.id}),
     )
     db.add(op)
+    db.flush()
+    job = PartnerBanJob(
+        operation_id=op.id, partner_id=partner_id, banned=banned, actor_id=actor.id, boundary=boundary,
+        source_ban_id=latest.operation_id if not banned and latest and latest.banned else None,
+        state="discovering",
+    )
+    db.add(job)
     partner.banned = True
     partner.updated_at = utcnow()
     db.commit()
-    op_id = op.id
-    sync._release_lock(db)
-    return drive_partner_ban(db, op_id, gateway_factory)
+    return _accepted(partner, job)
 
 
-def drive_partner_ban(db, op_id, gateway_factory):
-    from types import SimpleNamespace
-    from app.services import subscriptions as subs
+def retry(db, partner_id, operation_id):
+    from app.services.subscriptions import lock_partner_row
 
-    token = sync._claim(db, op_id)
-    if token is None:
-        db.rollback()
-        raise AppError(sync.BUSY, 503)
-    handle = sync._lease_token.set(token)
-    cache = {}
-    try:
-        op = sync._reload(db, op_id)
-        partner_id = op.partner_id
-        data = json.loads(op.payload)
-        banned = bool(data["banned"])
-        sync._release_lock(db)
-        for target in data["targets"]:
-            if target["done"]:
-                continue
-            panel_id = target["panel_id"]
-            if panel_id not in cache:
-                panel = db.get(Panel, panel_id)
-                if panel is None or panel.status == "disabled":
-                    raise AppError("پنل عملیات مسدودی در دسترس نیست", 503)
-                # Detach a complete snapshot: the factory may perform I/O too.
-                db.expunge(panel)
-                sync._release_lock(db)
-                cache[panel_id] = gateway_factory(panel)
-            gateway = cache[panel_id]
-            sync._save_owned(db, op_id, {})
-            plan = gateway.get_plan(target["plan_id"])
-            current = gateway.get_user_info(int(target["v2_user_id"]))
-            sync._save_owned(db, op_id, {})
-            if not subs.owns_panel_user(current, f"{target['username']}@{target['email_domain']}"):
-                target["foreign"] = True
-                logger.error("مسدودی همکار %s: کاربر پنل اشتراک %s متعلق به آن نیست و تغییر نکرد",
-                             partner_id, target["sub_id"])
-            # After a crash or failed checkpoint the earlier update may have landed; do not resend it.
-            elif not (isinstance(current, dict) and current.get("banned") is not None
-                      and bool(int(current["banned"])) == banned):
-                payload = subs.build_update(
-                    SimpleNamespace(**target), SimpleNamespace(**target), plan, banned=banned, current=current
-                )
-                gateway.update_user(payload)
-            # The checkpoint and local flags commit together, fenced by the lease.
-            sub = db.get(Subscription, target["sub_id"])
-            if sub is None:
-                raise AppError("اشتراک عملیات مسدودی پیدا نشد", 409)
-            sub.banned = banned
-            sub.blocked_by_partner_ban = banned
-            sub.updated_at = utcnow()
-            target["done"] = True
-            sync._save_owned(db, op_id, {"payload": json.dumps(data, ensure_ascii=False)})
-        partner = subs.lock_partner_row(db, partner_id, allow_banned=True)
-        partner.banned = banned
-        partner.updated_at = utcnow()
-        sync._save_owned(db, op_id, {"status": "completed", "last_error": None})
-        return partner
-    except sync.LostLease as exc:
-        db.rollback()
-        raise AppError(sync.BUSY, 503) from exc
-    except Exception as exc:
-        sync._keep_for_recovery(db, op_id, exc)
-    finally:
-        sync._lease_token.reset(handle)
-        for gateway in cache.values():
-            try:
-                closer = getattr(gateway, "close", None)
-                if closer:
-                    closer()
-            except Exception as exc:
-                logger.error("بستن اتصال پنل مسدودی ناموفق بود (%s)", type(exc).__name__)
+    partner = lock_partner_row(db, partner_id, allow_banned=True)
+    op = db.get(PanelOperation, operation_id, with_for_update=True)
+    job = db.get(PartnerBanJob, operation_id)
+    if job is None or op is None or job.partner_id != partner_id:
+        raise AppError("عملیات پیدا نشد", 404)
+    if job.state == "attention" and job.attention:
+        db.execute(update(PartnerBanTarget).where(
+            PartnerBanTarget.operation_id == operation_id, PartnerBanTarget.state == "attention",
+        ).values(state="pending", attempts=0, ready_at=0))
+        job.state, job.attention, job.ready_at = "running", 0, 0
+        job.updated_at = utcnow()
+        op.status, op.last_error = "pending", None
+        db.commit()
+    elif job.state == "attention":
+        raise AppError(LEGACY_ERROR, 409)
+    return _accepted(partner, job)
+
+
+def issue_sample(db, operation_id):
+    rows = db.execute(select(PartnerBanTarget.subscription_id, PartnerBanTarget.state, PartnerBanTarget.last_error)
+                      .where(PartnerBanTarget.operation_id == operation_id,
+                             PartnerBanTarget.state.in_(("attention", "retry")))
+                      .order_by(PartnerBanTarget.state, PartnerBanTarget.ready_at, PartnerBanTarget.subscription_id)
+                      .limit(12)).all()
+    return [{"subscription_id": row.subscription_id, "state": row.state, "reason": row.last_error} for row in rows]

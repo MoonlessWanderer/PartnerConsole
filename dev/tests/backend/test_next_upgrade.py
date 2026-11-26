@@ -71,7 +71,7 @@ def test_upgrade_preserves_existing_assets_identity_and_pending(tmp_path,monkeyp
         assert db.scalar(select(PanelOperation.payload))=='{"fixture_preserve":true}'
         assert db.scalar(select(PanelOperation.status))=='pending'
         assert db.scalar(select(WalletLedger.amount))==Decimal('70000')
-        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0009_account_notices'
+        assert db.scalar(text('SELECT version_num FROM alembic_version'))=='0010_partner_ban_jobs'
     engine.dispose()
     with sqlite3.connect(backup) as source, sqlite3.connect(restored) as target: source.backup(target)
     with sqlite3.connect(restored) as db:

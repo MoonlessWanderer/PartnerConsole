@@ -39,8 +39,11 @@ def _identity_locks(db: Session, product_id: int) -> set[int]:
     invert the order used by subscription financial commits.
     """
     rows = db.execute(_missing_identities(product_id).with_only_columns(Subscription.id, Subscription.partner_id)).all()
+    from app.services.partner_ban import ensure_no_partner_ban
+
     for partner_id in sorted({row.partner_id for row in rows}):
         db.scalar(row_lock(db, select(Partner.id).where(Partner.id == partner_id)))
+        ensure_no_partner_ban(db, partner_id)
     ids = {row.id for row in rows}
     for sub_id in sorted(ids):
         db.scalar(row_lock(db, select(Subscription).where(Subscription.id == sub_id)))

@@ -113,7 +113,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     }
     if (!response.ok) {
       const publicCode = response.status < 500
-        ? ["request_rejected", "invalid_input", "http_error", "body_too_large", "financial_consent", "edit_conflict"].includes(data?.code)
+        ? ["request_rejected", "invalid_input", "http_error", "body_too_large", "financial_consent", "edit_conflict", "partner_ban_conflict"].includes(data?.code)
         : ["operation_status", "panel_timeout", "panel_unavailable"].includes(data?.code);
       const detail = publicCode && typeof data?.detail === "string"
         ? data.detail : "دریافت پاسخ معتبر از سرور ممکن نشد. وضعیت درخواست را بررسی کنید.";

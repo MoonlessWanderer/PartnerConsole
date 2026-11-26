@@ -1,7 +1,7 @@
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, load_only, selectinload
@@ -25,6 +25,7 @@ from app.schemas.dto import (
     NoteIn,
     PanelIn,
     PanelUpdate,
+    PartnerBanIn,
     PartnerIn,
     PartnerUpdate,
     ProductIn,
@@ -42,18 +43,18 @@ from app.services.panels import (
     plan_warnings,
 )
 from app.services.billing import dec_str
+from app.services import partner_ban as partner_batches
 from app.services.partner_directory import PartnerStatus, partner_filters
 from app.services.reporting import wallet_identity
 from app.services.present import present_ledger, present_panel, present_preset, present_product, present_subscription
 from app.services.product_edit import conflict, nonblank, update_product_fields
 from app.services.product_policy import (EffectivePolicy, LIMIT_FIELDS, lock_product, relation_view, resolve_policy,
                                          row_lock, validate_limits)
-from app.services.present import present_live
+from app.services.present import present_live, unsupported_online_page, unsupported_presence
 from app.services.subscriptions import (
     Actor,
     admin_adjust,
     get_subscription,
-    set_partner_ban,
     set_subscription_ban,
     update_note,
 )
@@ -98,6 +99,7 @@ def dashboard(db: Session = Depends(get_db), _: AdminUser = Depends(current_admi
         "products": db.scalar(select(func.count()).select_from(Product)) or 0,
         "partners": db.scalar(select(func.count()).select_from(Partner)) or 0,
         "subscriptions": db.scalar(select(func.count()).select_from(Subscription)) or 0,
+        "presence": {**unsupported_presence(), "online_count": None},
         "banned_partners": db.scalar(select(func.count()).select_from(Partner).where(Partner.banned.is_(True))) or 0,
     }
 
@@ -130,12 +132,16 @@ def update_panel(
     db: Session = Depends(get_db),
     _: AdminUser = Depends(current_admin),
 ):
-    panel = db.get(Panel, panel_id)
+    panel = db.get(Panel, panel_id, with_for_update=True)
     if panel is None:
         raise AppError("پنل پیدا نشد", 404)
+    base_url = normalize_base_url(body.base_url)
+    secure_path = normalize_secure_path(body.secure_path)
+    if (base_url, secure_path) != (panel.base_url, panel.secure_path):
+        partner_batches.ensure_panel_destination_can_change(db, panel_id)
     panel.name = body.name.strip()
-    panel.base_url = normalize_base_url(body.base_url)
-    panel.secure_path = normalize_secure_path(body.secure_path)
+    panel.base_url = base_url
+    panel.secure_path = secure_path
     panel.admin_email = body.admin_email.strip()
     panel.status = body.status
     if body.admin_password:
@@ -581,28 +587,42 @@ def adjust_partner(
     return result
 
 
-@router.post("/partners/{partner_id}/ban")
-def ban_partner(partner_id: int, db: Session = Depends(get_db), admin: AdminUser = Depends(current_admin)):
-    partner = set_partner_ban(
-        db,
-        partner_id=partner_id,
-        banned=True,
-        actor=_admin_actor(admin),
-        gateway_factory=client_for_panel,
-    )
-    return {"id": partner.id, "banned": True}
+def _ban_request(response, body, db, admin, partner_id, banned):
+    # A cached client treats every successful response as completion.
+    if body is None:
+        raise AppError(partner_batches.MODE_REQUIRED, 409)
+    result = partner_batches.accept(db, partner_id=partner_id, banned=banned, actor=_admin_actor(admin))
+    response.headers["Location"] = "/api" + result["status_url"]
+    return result
 
 
-@router.post("/partners/{partner_id}/unban")
-def unban_partner(partner_id: int, db: Session = Depends(get_db), admin: AdminUser = Depends(current_admin)):
-    partner = set_partner_ban(
-        db,
-        partner_id=partner_id,
-        banned=False,
-        actor=_admin_actor(admin),
-        gateway_factory=client_for_panel,
-    )
-    return {"id": partner.id, "banned": False}
+@router.post("/partners/{partner_id}/ban", status_code=202)
+def ban_partner(partner_id: int, response: Response, body: PartnerBanIn | None = None,
+                db: Session = Depends(get_db), admin: AdminUser = Depends(current_admin)):
+    return _ban_request(response, body, db, admin, partner_id, True)
+
+
+@router.post("/partners/{partner_id}/unban", status_code=202)
+def unban_partner(partner_id: int, response: Response, body: PartnerBanIn | None = None,
+                  db: Session = Depends(get_db), admin: AdminUser = Depends(current_admin)):
+    return _ban_request(response, body, db, admin, partner_id, False)
+
+
+@router.get("/partners/{partner_id}/ban-job")
+def ban_job(partner_id: int, operation_id: int | None = Query(None, ge=1),
+            db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+    result = partner_batches.status_for_partner(db, partner_id, operation_id)
+    if result["job"] and (result["job"]["attention"] or result["job"]["retrying"]):
+        result["job"]["issues"] = partner_batches.issue_sample(db, result["job"]["id"])
+    return result
+
+
+@router.post("/partners/{partner_id}/ban-job/{operation_id}/retry", status_code=202)
+def retry_ban_job(partner_id: int, operation_id: int, response: Response,
+                  db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+    result = partner_batches.retry(db, partner_id, operation_id)
+    response.headers["Location"] = "/api" + result["status_url"]
+    return result
 
 
 @router.get("/subscriptions")
@@ -614,11 +634,14 @@ def list_subscriptions(
     product_id: int | None = None,
     panel_id: int | None = None,
     status: str | None = None,
+    presence: Literal["online"] | None = None,
     expiry_from: str | None = None,
     expiry_to: str | None = None,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
+    if presence == "online":
+        return unsupported_online_page()
     from app.services.subscription_filters import predicates
     filters = predicates(partner_id=partner_id, product_id=product_id, panel_id=panel_id, q=q,
                          status=status, expiry_from=expiry_from, expiry_to=expiry_to)
@@ -627,7 +650,11 @@ def list_subscriptions(
     )
     total = db.scalar(select(func.count()).select_from(Subscription).where(*filters)) or 0
     rows = db.execute(query.order_by(Subscription.id.desc()).limit(limit).offset(offset)).unique().scalars().all()
-    return {"items": [present_subscription(row) for row in rows], "total": total}
+    return {
+        "items": [present_subscription(row) for row in rows],
+        "total": total,
+        "presence": unsupported_presence(),
+    }
 
 
 @router.get("/subscriptions/{sub_id}")
@@ -698,6 +725,11 @@ def operation_detail(op_id: int, db: Session = Depends(get_db), _: AdminUser = D
     if op is None:
         raise AppError("عملیات پیدا نشد", 404)
     view = operation_view(op)
+    if op.kind == "partner_ban":
+        view["ban_job"] = partner_batches.status_for_partner(db, op.partner_id, op.id)["job"]
+        view["panel_state"] = {"available": False, "no_user": True}
+        view["decision_blocks"] = {}
+        return view
     try:
         view["panel_state"] = operation_panel_state(db, op_id, client_for_panel)
     except AppError as exc:

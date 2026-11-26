@@ -65,6 +65,14 @@ export type Product = {
   credit_days?: number;
 };
 
+export type SubscriptionPresence = {
+  status: "unsupported";
+  source: null;
+  source_observed_at: null;
+  collected_at: null;
+  coverage: "unavailable";
+};
+
 export type SubscriptionRow = {
   id: number;
   product_id?: number;
@@ -79,6 +87,7 @@ export type SubscriptionRow = {
   expired_jalali: string;
   days_left: number;
   status: string;
+  presence?: SubscriptionPresence;
   banned: boolean;
   blocked_by_partner_ban: boolean;
   used_gb?: string | null;
@@ -88,4 +97,10 @@ export type SubscriptionRow = {
   subscribe_url_fallback?: boolean;
   live_error?: string | null;
   balance_toman?: number;
+};
+
+export type SubscriptionPage = {
+  items: SubscriptionRow[];
+  total: number | null;
+  presence?: SubscriptionPresence;
 };

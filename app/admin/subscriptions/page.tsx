@@ -4,10 +4,11 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ActivityTimeline } from "@/components/FinancialActivity";
 import { SubscriptionFilters, subscriptionQuery } from "@/components/SubscriptionFilters";
+import { presenceLabel, SubscriptionConnection, UnavailableOnlineFilter } from "@/components/SubscriptionPresence";
 import { api } from "@/lib/api";
 import { partnerSubscriptionReturn } from "@/lib/partner-context";
 import { STATUS_LABEL, formatDate, formatDays, formatGb, formatInt } from "@/lib/format";
-import type { SubscriptionRow } from "@/lib/types";
+import type { SubscriptionPage, SubscriptionRow } from "@/lib/types";
 import { Skeleton, Badge, Banner, Button, inputClass } from "@/components/ui";
 import { ActionLink, Facts, PageHead, ResponsiveTable } from "@/components/Design";
 import { Icon, IconTile } from "@/components/Icons";
@@ -24,6 +25,7 @@ function Index() {
   const params=useSearchParams();
   const query=params.get("q")||"";
   const listQuery=subscriptionQuery(new URLSearchParams(params.toString()),true).toString();
+  const onlineFilter=params.get("presence")==="online";
   const rawOffset=Number(params.get("offset")||0);
   const offset=Number.isSafeInteger(rawOffset)&&rawOffset>=0?rawOffset:0;
   const pageSize=50;
@@ -36,7 +38,7 @@ function Index() {
     let active=true;
     setItems(null);setTotal(null);setError("");
     const apiParams=new URLSearchParams(listQuery);apiParams.set("limit",String(pageSize));apiParams.set("offset",String(offset));
-    api<{items:SubscriptionRow[];total:number}>(root+"?"+apiParams.toString()).then(data=>{if(active){setItems(data.items);setTotal(data.total);}})
+    api<SubscriptionPage>(root+"?"+apiParams.toString()).then(data=>{if(active){setItems(data.items);setTotal(data.total);}})
       .catch(err=>{if(active)setError(err.message);});
     return ()=>{active=false;};
   },[listQuery,offset]);
@@ -54,8 +56,9 @@ function Index() {
       {draft && <Button tone="ghost" onClick={()=>{setDraft("");visit("");}}>پاک‌کردن</Button>}
     </form>
     <div className="pc-card"><SubscriptionFilters role="admin" query={listQuery} onChange={setFilter}/></div>
-    {total!=null&&<p role="status" className="pc-quiet">{formatInt(total)} اشتراک</p>}
-    {error ? <Banner>{error}</Banner> : !items ? <Skeleton/> :
+    {!onlineFilter&&total!=null&&<p role="status" className="pc-quiet">{formatInt(total)} اشتراک</p>}
+    {error ? <Banner>{error}</Banner> : !items ? <Skeleton/> : onlineFilter ?
+      <UnavailableOnlineFilter path={root} query={listQuery}/> :
       <ResponsiveTable label="اشتراک‌ها" icon="layers" columns={["نام کاربری","همکار","محصول","مصرف / سقف حجم","انقضا","مانده روز","وضعیت","جزئیات"]}
         empty={query?"اشتراکی با این نام کاربری پیدا نشد.":"اشتراکی نیست."} rows={items.map(row=>{
           const name=<bdi dir="ltr">{row.username}</bdi>;
@@ -66,12 +69,12 @@ function Index() {
           const cap=formatGb(row.traffic_cap_gb);
           const expires=<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>;
           const remaining=formatDays(row.days_left);
-          return {id:row.id,cells:[name,owner,row.product_name,<>{used} / {cap}</>,expires,remaining,status,action],
+          return {id:row.id,cells:[name,owner,row.product_name,<>{used} / {cap}</>,expires,remaining,<>{status}<SubscriptionConnection presence={row.presence}/></>,action],
             title:name,summary:<><p>{row.product_name} · {remaining} مانده</p><Facts rows={[
-              ["همکار",owner],["مصرف",used],["سقف حجم",cap],["انقضا",expires],
+              ["همکار",owner],["مصرف",used],["سقف حجم",cap],["انقضا",expires],["اتصال",presenceLabel(row.presence)],
             ]}/></>,aside:status,action};
         })}/>}
-    {total!=null&&total>pageSize&&<nav className="flex items-center gap-2" aria-label="صفحه‌بندی اشتراک‌ها"><Button tone="ghost" disabled={offset===0} onClick={()=>page(Math.max(0,offset-pageSize))}>صفحه قبل</Button><Button tone="ghost" disabled={offset+pageSize>=total} onClick={()=>page(offset+pageSize)}>صفحه بعد</Button></nav>}
+    {!onlineFilter&&total!=null&&total>pageSize&&<nav className="flex items-center gap-2" aria-label="صفحه‌بندی اشتراک‌ها"><Button tone="ghost" disabled={offset===0} onClick={()=>page(Math.max(0,offset-pageSize))}>صفحه قبل</Button><Button tone="ghost" disabled={offset+pageSize>=total} onClick={()=>page(offset+pageSize)}>صفحه بعد</Button></nav>}
   </div>;
 }
 
@@ -137,6 +140,7 @@ function Detail({ id }: { id:string }) {
         <section className="pc-card"><h2 className="pc-section-title">مشخصات اشتراک</h2><Facts rows={[
           ["همکار",<bdi dir="ltr">{row.partner_username||"—"}</bdi>],["محصول",row.product_name||"—"],["پنل",row.panel_name||"—"],["سقف حجم",formatGb(row.traffic_cap_gb)],
           ["تاریخ انقضا",<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>],["زمان باقی‌مانده",formatDays(row.days_left)],
+          ["وضعیت اتصال",presenceLabel(row.presence)],
         ]}/></section>
         <section className="pc-card space-y-3"><h2 className="pc-section-title">مصرف ترافیک</h2>
           <UsageMeter usedGb={row.live_error ? null : row.used_gb} capGb={row.traffic_cap_gb} />

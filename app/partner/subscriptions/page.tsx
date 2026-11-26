@@ -4,18 +4,18 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState, type RefObject } from "react";
 import { SubscriptionFilters, subscriptionQuery } from "@/components/SubscriptionFilters";
+import { SubscriptionConnection, UnavailableOnlineFilter } from "@/components/SubscriptionPresence";
 import { Badge, Banner, Skeleton } from "@/components/ui";
 import { Icon, IconTile } from "@/components/Icons";
 import { api } from "@/lib/api";
 import { STATUS_LABEL, formatDate, formatDays, formatGb, formatInt } from "@/lib/format";
-import type { SubscriptionRow } from "@/lib/types";
+import type { SubscriptionPage, SubscriptionRow } from "@/lib/types";
 import styles from "./subscriptions.module.css";
 
 const subscriptionsPath = "/partner/subscriptions";
 const pageSize = 50;
 const searchDelay = 300;
 
-type SubscriptionPage = { items: SubscriptionRow[]; total: number };
 type Result = { data: SubscriptionPage } | { error: string };
 
 function readOffset(value: string | null) {
@@ -179,13 +179,18 @@ function SubscriptionResults({
   }
 
   const data = result?.data;
+  const onlineFilter = new URLSearchParams(listQuery).get("presence") === "online";
+  if (data && onlineFilter) {
+    return <div className="p-3"><UnavailableOnlineFilter path={subscriptionsPath} query={listQuery}/></div>;
+  }
+  const total = data?.total ?? 0;
   const hasPrevious = offset > 0;
-  const hasNext = data ? offset + pageSize < data.total : false;
+  const hasNext = total > offset + pageSize;
 
   return (
     <>
       <p className={styles.count} id="partner-subscription-count" role="status">
-        {data ? `${formatInt(data.total)} اشتراک` : "در حال بارگذاری اشتراک‌ها…"}
+        {data ? `${formatInt(total)} اشتراک` : "در حال بارگذاری اشتراک‌ها…"}
       </p>
       {!data&&<Skeleton label="در حال بارگذاری اشتراک‌ها…"/>}
       {data && (
@@ -210,7 +215,7 @@ function SubscriptionResults({
                       <td>{row.used_gb==null?"نامشخص":formatGb(row.used_gb)} / {formatGb(row.traffic_cap_gb)}</td>
                       <td><bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi></td>
                       <td>{formatDays(row.days_left)}</td>
-                      <td><Status row={row}/></td>
+                      <td><Status row={row}/><SubscriptionConnection presence={row.presence}/></td>
                       <td>
                         <Link
                           className={styles.manageLink}
@@ -247,6 +252,7 @@ function SubscriptionResults({
                         <span>مصرف {row.used_gb == null ? "نامشخص" : formatGb(row.used_gb)}</span>
                         <span>سقف حجم {formatGb(row.traffic_cap_gb)}</span>
                         <span>انقضا <bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi></span>
+                        <SubscriptionConnection presence={row.presence}/>
                       </span>
                     </Link>
                   </li>
@@ -255,7 +261,7 @@ function SubscriptionResults({
             </>
           ) : (
             <p className={styles.empty}>
-              {data.total > 0 ? "در این صفحه اشتراکی نیست." :
+              {total > 0 ? "در این صفحه اشتراکی نیست." :
                 query ? "اشتراکی با این نام کاربری پیدا نشد" : "اشتراکی ندارید."}
             </p>
           )}
@@ -265,7 +271,7 @@ function SubscriptionResults({
                 type="button"
                 disabled={!hasPrevious}
                 onClick={() => {
-                  const lastPageOffset = Math.max(0, Math.floor((data.total - 1) / pageSize) * pageSize);
+                  const lastPageOffset = Math.max(0, Math.floor((total - 1) / pageSize) * pageSize);
                   onPageChange(Math.min(Math.max(0, offset - pageSize), lastPageOffset));
                 }}
               >

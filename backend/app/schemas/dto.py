@@ -22,6 +22,10 @@ class LoginIn(BaseModel):
     password: str = Field(min_length=1, max_length=200)
 
 
+class PartnerBanIn(BaseModel):
+    mode: Literal["background"]
+
+
 class PanelIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     base_url: str

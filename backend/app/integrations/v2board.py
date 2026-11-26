@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import httpx
 
-from app.core.errors import AuthExpired, PanelCredentialsRejected, V2BoardError
+from app.core.errors import AuthExpired, PanelCredentialsRejected, PanelRateLimited, V2BoardError
 from app.core.outbound import PanelTransport, panel_origin
 
 logger = logging.getLogger("partner.v2board")
@@ -94,6 +94,7 @@ class V2BoardClient:
         )
         self._auth: str | None = None
         self._plans: dict[int, dict] | None = None
+        self.before_request = None
         # Connect straight to the panel URL. A system HTTP proxy returns 503 for localhost.
         self._client = httpx.Client(
             timeout=httpx.Timeout(15.0, connect=4.0),
@@ -116,14 +117,24 @@ class V2BoardClient:
         return f"{self.base_url}/api/v1/{self.secure_path}/{path.lstrip('/')}"
 
     def _send(self, method: str, url: str, **kwargs) -> httpx.Response:
+        guard = self.before_request
+        if guard is not None:
+            guard()
+        started = time.monotonic()
         with self._client.stream(method, url, **kwargs) as response:
+            if response.status_code == 429:
+                raise PanelRateLimited(response.headers.get("Retry-After"))
             if response.headers.get("content-encoding", "identity").lower() not in ("", "identity"):
                 raise V2BoardError("فشرده‌سازی پاسخ پنل مجاز نیست")
             content = bytearray()
             # Never decompress attacker-controlled content before enforcing the
             # bound. Panels/proxies must honor Accept-Encoding: identity.
-            chunks = (response.content,) if response.is_stream_consumed else response.iter_raw(chunk_size=65536)
+            chunks = (response.content,) if response.is_stream_consumed else response.iter_raw(
+                chunk_size=4096 if guard is not None else 65536,
+            )
             for chunk in chunks:
+                if guard is not None and time.monotonic() - started > 25:
+                    raise V2BoardError("مهلت خواندن پاسخ پنل تمام شد")
                 if len(content) + len(chunk) > 2 * 1024 * 1024:
                     raise V2BoardError("پاسخ پنل بیش از اندازه مجاز است")
                 content.extend(chunk)

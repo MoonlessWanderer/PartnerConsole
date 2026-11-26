@@ -20,13 +20,14 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
 
+from partner_ban_fixtures import set_partner_ban
 from app.core.config import settings
 from app.core.database import make_engine
 from app.core.errors import AppError
 from app.core.security import _reserve_bucket, create_token, decode_token, revoke_token
 from app.models import LoginThrottle, PanelOperation, Partner, PartnerProductCredit, Subscription, WalletLedger, RevokedToken
 from app.services import money_sync, reporting
-from app.services.subscriptions import Actor, create_subscription, increase_subscription, set_partner_ban, update_note
+from app.services.subscriptions import Actor, create_subscription, increase_subscription, update_note
 from test_billing import seed, gateway, PanelSim, NOW, jalali
 from test_mysql_compatibility import migration_config
 from test_stage6_http import api_env, deletion_panel
@@ -78,7 +79,7 @@ def mysql_engine():
             assert db.get(Partner, pid).balance_toman == 3_000_000_000
             assert db.scalar(select(PartnerProductCredit.credit_gb).where(
                 PartnerProductCredit.product_id == product_id)) == Decimal('1.234567')
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0009_account_notices'
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0010_partner_ban_jobs'
         yield engine
     finally:
         engine.dispose()

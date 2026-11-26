@@ -17,6 +17,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
+from partner_ban_fixtures import set_partner_ban
 from app.core.errors import AppError
 from app.integrations.v2board import V2BoardClient
 from app.models import PanelOperation, Subscription, WalletLedger
@@ -26,7 +27,6 @@ from app.services.subscriptions import (
     Actor,
     increase_subscription,
     reset_link,
-    set_partner_ban,
     set_subscription_ban,
 )
 from test_billing import GB, NOW, PanelSim, _legacy_refund, _refund_ledgers, gateway
@@ -322,9 +322,11 @@ def test_partner_ban_skips_a_foreign_user(db, sim):
                     gateway_factory=lambda _panel: gateway(sim))
     assert len(sim.updates) == updates and sim.users[uid] == snapshot
     op = db.scalar(select(PanelOperation).where(PanelOperation.kind == "partner_ban"))
-    assert op.status == "completed"
-    target = json.loads(op.payload)["targets"][0]
-    assert target["done"] and target["foreign"]
+    from app.models import PartnerBanTarget
+
+    assert op.status == "attention"
+    target = db.get(PartnerBanTarget, (op.id, sub.id))
+    assert target.state == "attention" and not target.sent
 
 
 # --- reset ------------------------------------------------------------------------------

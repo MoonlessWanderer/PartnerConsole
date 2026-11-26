@@ -261,7 +261,7 @@ pp_port_owned_by_service() {
 }
 
 pp_stop_service() {
-  local name="$1" victim _
+  local name="$1" grace_checks="${2:-20}" victim _
   if [[ ! -f "$PP_ROOT/runtime/pids/${name}.pid" && ! -f "$(pp_service_file "$name")" ]]; then
     echo "$name is not running."
     return 0
@@ -278,7 +278,7 @@ pp_stop_service() {
       kill "$victim" 2>/dev/null || true
     fi
   done
-  for _ in $(seq 1 20); do
+  for _ in $(seq 1 "$grace_checks"); do
     pp_leader_matches "$name" || break
     sleep 0.2
   done
@@ -392,6 +392,7 @@ pp_wait_for_ready() {
 }
 
 pp_abort_started_services() {
+  pp_stop_service partner-ban 225 >/dev/null 2>&1 || true
   pp_stop_service web >/dev/null 2>&1 || true
   pp_stop_service api >/dev/null 2>&1 || true
   printf '%s\n' "$1" >&2

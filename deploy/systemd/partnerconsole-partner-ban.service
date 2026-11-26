@@ -1,0 +1,28 @@
+# For manual unit deployments. The bundled partnerconsole start command
+# manages its own worker, so use only one service management path.
+[Unit]
+Description=Partner Console account blocking worker
+After=network-online.target
+Wants=network-online.target
+PartOf=partnerconsole-api.service
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+Group=@SERVICE_USER@
+WorkingDirectory=@ROOT@
+EnvironmentFile=@ROOT@/config/api.env
+Environment=TMPDIR=@ROOT@/runtime/tmp
+Environment=PYTHONPYCACHEPREFIX=@ROOT@/runtime/cache/pyc
+ExecStart=@ROOT@/backend/.venv/bin/python -m app.partner_ban_worker
+Restart=always
+RestartSec=3
+TimeoutStopSec=50
+NoNewPrivileges=true
+PrivateTmp=false
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=@ROOT@/data @ROOT@/logs @ROOT@/runtime
+UMask=0077
+StandardOutput=append:@ROOT@/logs/partner-ban.log
+StandardError=append:@ROOT@/logs/partner-ban.log

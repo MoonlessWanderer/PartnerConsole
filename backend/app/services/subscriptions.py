@@ -688,8 +688,8 @@ def set_subscription_ban(
         raise AppError(f"تغییر وضعیت مسدودی روی پنل ناموفق بود: {exc}", 502) from exc
     before_banned = bool(sub.banned)
     sub.banned = banned
-    if not banned:
-        sub.blocked_by_partner_ban = False
+    # An explicit subscription change is now independently managed.
+    sub.blocked_by_partner_ban = False
     sub.updated_at = utcnow()
     _record_subscription_event(db, sub, "ban" if banned else "unban", actor,
                                before_banned=before_banned, after_banned=bool(banned))
@@ -707,14 +707,6 @@ def _ban_holder(sub: Subscription):
     holder.plan_id = plan_id
     view = type("Product", (), {"email_domain": domain, "plan_id": plan_id})()
     return holder, view, plan_id, bool(sub.banned)
-
-
-def set_partner_ban(db: Session, *, partner_id: int, banned: bool, actor: Actor, gateway_factory) -> Partner:
-    from app.services.partner_ban import perform_partner_ban
-
-    return perform_partner_ban(
-        db, partner_id=partner_id, banned=banned, actor=actor, gateway_factory=gateway_factory
-    )
 
 
 def update_note(db: Session, *, sub_id: int, partner_id: int | None, note: str | None) -> Subscription:
@@ -798,6 +790,7 @@ def admin_adjust(
     actor: Actor,
 ) -> Partner:
     from app.services import consent
+    from app.services.partner_ban import ensure_no_partner_ban
 
     partner = lock_partner_row(db, partner_id, allow_banned=True)
     proof = db.info.get("financial_consent")
@@ -808,6 +801,7 @@ def admin_adjust(
             raise consent.conflict()
         if db.scalar(select(WalletLedger.id).where(WalletLedger.consent_ref == proof["ref"])) is not None:
             return partner
+    ensure_no_partner_ban(db, partner_id)
     try:
         fields, updated, delta, credit = _adjust_values(db, partner, asset, amount, product_id, lock=True)
     except AppError as exc:

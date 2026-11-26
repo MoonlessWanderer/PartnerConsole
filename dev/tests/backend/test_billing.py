@@ -13,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 
 from local_http import BACKEND
 
+from partner_ban_fixtures import set_partner_ban
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.database import Base, make_engine
 from app.core.errors import AppError, V2BoardError
@@ -41,7 +42,6 @@ from app.services.subscriptions import (
     increase_subscription,
     quote_operation,
     reset_traffic,
-    set_partner_ban,
     set_subscription_ban,
 )
 

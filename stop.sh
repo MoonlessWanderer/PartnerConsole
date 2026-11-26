@@ -20,6 +20,7 @@ pp_stop_main() {
   trap 'rmdir "$PP_STOP_LOCK" 2>/dev/null || true' EXIT
   pp_stop_one web
   pp_stop_one api
+  pp_stop_service partner-ban 225
 }
 
 if [[ "${PARTNERCONSOLE_LIBRARY:-}" != "1" ]]; then

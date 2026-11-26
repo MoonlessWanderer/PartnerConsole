@@ -1877,7 +1877,7 @@ def _shown_error(op: PanelOperation) -> str | None:
 
 def operation_view(op: PanelOperation) -> dict:
     # Explicit allow-list: payloads also hold subscribe links and panel identifiers.
-    data = _loads(op)
+    data = {} if op.kind == "partner_ban" else _loads(op)
     charge = data.get("charge") if isinstance(data.get("charge"), dict) else {}
     refund_state = None
     if _deferred_refund(data):
@@ -2044,6 +2044,8 @@ def resolve_attention(
     op = db.get(PanelOperation, op_id)
     if op is None:
         raise AppError("عملیات پیدا نشد", 404)
+    if op.kind == "partner_ban":
+        raise AppError("این عملیات از صفحهٔ همان همکار ادامه پیدا می‌کند", 409)
     if op.status != "attention":
         raise AppError("این عملیات در وضعیت بررسی نیست")
     if seen_updated_at is not None and seen_updated_at != _moment_text(op.updated_at):
@@ -2140,7 +2142,9 @@ def resolve_attention(
 def reconcile_pending(db: Session, gateway_factory) -> int:
     subs = _subs()
     ids = list(
-        db.scalars(select(PanelOperation.id).where(PanelOperation.status == "pending").order_by(PanelOperation.id)).all()
+        db.scalars(select(PanelOperation.id).where(
+            PanelOperation.status == "pending", PanelOperation.kind != "partner_ban",
+        ).order_by(PanelOperation.id)).all()
     )
     done = 0
     for op_id in ids:
@@ -2148,16 +2152,6 @@ def reconcile_pending(db: Session, gateway_factory) -> int:
         if op is None or op.status != "pending":
             continue
         gateway = None
-        if op.kind == "partner_ban":
-            from app.services.partner_ban import drive_partner_ban
-
-            try:
-                drive_partner_ban(db, op_id, gateway_factory)
-                done += 1
-            except AppError as exc:
-                db.rollback()
-                logger.warning("بازیابی عملیات %s: %s", op_id, _err(exc))
-            continue
         try:
             product = subs.load_product(db, op.product_id)
         except AppError as exc:

@@ -9,6 +9,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { JalaliDateField, useCalendarDisclosure } from "@/components/JalaliDateField";
 import { Facts, PageHead } from "@/components/Design";
+import { presenceLabel } from "@/components/SubscriptionPresence";
 import { Icon, IconTile, type IconName } from "@/components/Icons";
 import { FluidTabs, usePreferences } from "@/components/Preferences";
 import { QuoteBox } from "@/components/QuoteBox";
@@ -310,7 +311,7 @@ export default function SubscriptionDetailPage() {
       </div>
       <section className="pc-card">
         <h2 className="pc-section-title">مشخصات اشتراک</h2>
-        <Facts rows={[["محصول",row.product_name||"—"],["سقف حجم",formatGb(cap)],["تاریخ انقضا",<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>]]}/>
+        <Facts rows={[["محصول",row.product_name||"—"],["سقف حجم",formatGb(cap)],["تاریخ انقضا",<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>],["وضعیت اتصال",presenceLabel(row.presence)]]}/>
       </section>
       {action("مصرف و لینک","link",()=>setTab("usage"),"مشاهدهٔ مصرف و کپی لینک")}
       <ActivityTimeline scope="partner" subscriptionId={row.id}/>

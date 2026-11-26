@@ -203,7 +203,9 @@ export default function AdminOperations() {
           const kind=KIND_LABEL[row.kind]||row.kind;
           const status=<Badge tone={statusTone(row.status)}>{OPERATION_STATUS_LABEL[row.status]||row.status}</Badge>;
           const user=<bdi dir="ltr">{row.username||"—"}</bdi>;
-          const action=<ActionLink href={root+"/"+row.id+"?"+new URLSearchParams({status:filter})} secondary>جزئیات</ActionLink>;
+          const action=row.kind==="partner_ban"
+            ? <ActionLink href={`/admin/partners/${row.partner_id}/access?operation_id=${row.id}`} secondary>وضعیت مسدودی</ActionLink>
+            : <ActionLink href={root+"/"+row.id+"?"+new URLSearchParams({status:filter})} secondary>جزئیات</ActionLink>;
           return {id:row.id,cells:[faDigits(row.id),kind,user,status,<FinancialValue>{row.charge_toman==null?"—":formatToman(row.charge_toman)}</FinancialValue>,shownError(row.last_error)||"—",moment(row.updated_at),action],
             title:kind+" #"+faDigits(row.id),summary:<>{user} · {moment(row.updated_at)}</>,aside:status,action};
         })}/>}
@@ -215,7 +217,12 @@ export default function AdminOperations() {
     {error && <Banner>{error}</Banner>}
     {notice && <Banner tone="ok">{notice}</Banner>}
     <DraftLeaveWarning dirty={resolving && !submitting && Boolean(form.decision || form.note.trim() || form.checkedPanel)}/>
-    {!current ? !error&&<Skeleton label="در حال بارگیری عملیات…"/> : confirmation ? (
+    {!current ? !error&&<Skeleton label="در حال بارگیری عملیات…"/> : current.kind==="partner_ban" ? (
+      <section className="pc-card space-y-2">
+        <Badge tone={statusTone(current.status)}>{OPERATION_STATUS_LABEL[current.status]}</Badge>
+        <ActionLink href={`/admin/partners/${current.partner_id}/access?operation_id=${current.id}`}>وضعیت مسدودی حساب همکار</ActionLink>
+      </section>
+    ) : confirmation ? (
       <section className="pc-card pc-form-card mx-auto max-w-2xl">
         <h2 className="pc-section-title">{decisionLabel(current, form.decision as Decision)}</h2>
         <Banner tone="warn">{chosen.warning}</Banner>

@@ -24,6 +24,7 @@ pp_status_one() {
 echo "install: $PP_ROOT"
 pp_status_one api
 pp_status_one web
+pp_status_one partner-ban
 if ! command -v ss >/dev/null 2>&1; then
   echo "health: not checked; ss is unavailable"
 elif pp_port_owned_by_service api 8741 && pp_http_matches "http://127.0.0.1:8741/api/health" api; then

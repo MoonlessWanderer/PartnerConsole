@@ -70,6 +70,41 @@ def test_report_uses_definite_operations_and_tehran_registration_date(security_a
     assert client.get("/api/admin/reports?start=1400/01/01&end=1402/01/01",headers=bearer("admin",ids["admin"])).status_code==400
 
 
+def test_report_keeps_totals_when_group_pages_are_empty_and_payloads_are_incomplete(security_api):
+    client, sessions, ids = security_api
+    _, _, _, product_id, day = populate(sessions, ids)
+    registered = datetime.combine(today_tehran(), time.min, TZ).astimezone(timezone.utc)
+    with sessions() as db:
+        db.add_all([
+            PanelOperation(partner_id=ids["partner"], product_id=product_id, kind="increase",
+                           status="completed", payload="invalid legacy JSON", created_at=registered),
+            PanelOperation(partner_id=ids["partner"], product_id=product_id, kind="increase",
+                           status="completed", payload='{"charge":{"toman":0,"gb_from_credit":"0.001","days_from_credit":0}}',
+                           created_at=registered),
+        ])
+        db.commit()
+
+    headers = bearer("admin", ids["admin"])
+    params = {"start": day, "end": day}
+    full = client.get("/api/admin/reports", headers=headers, params=params).json()
+    assert full["total"] == 7
+    assert full["metrics"]["orders"] == 6
+    assert full["metrics"]["missing_details"] == 1
+    assert Decimal(full["metrics"]["credit_gb"]) == Decimal("4.751")
+    assert full["products"][0]["missing_details"] == 1
+
+    after_last = client.get("/api/admin/reports", headers=headers,
+                            params={**params, "product_offset": 1, "partner_offset": 2}).json()
+    assert after_last["products"] == after_last["partners"] == []
+    assert after_last["product_total"] == 1 and after_last["partner_total"] == 2
+    no_matches = client.get("/api/admin/reports", headers=headers,
+                            params={**params, "product_q": "missing", "partner_q": "missing"}).json()
+    assert no_matches["products"] == no_matches["partners"] == []
+    assert no_matches["product_total"] == no_matches["partner_total"] == 0
+    for result in (after_last, no_matches):
+        assert result["total"] == full["total"] and result["metrics"] == full["metrics"]
+
+
 def test_receipts_only_use_explicit_ids_and_historical_snapshot(security_api):
     client,sessions,ids=security_api
     first,debit,legacy,product,day=populate(sessions,ids)
