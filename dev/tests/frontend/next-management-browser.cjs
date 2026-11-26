@@ -133,8 +133,8 @@ async function main() {
     const afterConflict=await admin("products/"+product.id);
     assert.equal(afterConflict.price_per_day,200);
     assert.equal(afterConflict.active,true);
-    await page.getByRole("dialog").getByRole("button",{name:"انصراف",exact:true}).click();
-    await page.reload();
+    await btn(page,"اعمال انتخاب‌ها در فرم").click();
+    await btn(page,"بررسی دوبارهٔ تغییر وضعیت").waitFor();
     await btn(page,"بایگانی محصول").click();
     await save(page,"admin/products/"+product.id,"PATCH",()=>page.getByRole("dialog").getByRole("button",{name:"تأیید و اعمال"}).click());
     assert.equal((await admin("products/"+product.id)).archived,true);

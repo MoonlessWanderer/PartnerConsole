@@ -11,6 +11,7 @@ import { Skeleton, Badge, Banner, Button, inputClass } from "@/components/ui";
 import { ActionLink, Facts, PageHead, ResponsiveTable } from "@/components/Design";
 import { Icon, IconTile } from "@/components/Icons";
 import { Modal } from "@/components/Modal";
+import { UsageMeter, nonnegativeGb } from "@/components/UsageMeter";
 
 const root="/admin/subscriptions";
 function badge(row: SubscriptionRow) {
@@ -114,7 +115,8 @@ function Detail({ id }: { id:string }) {
   }
   const action=row?.banned?"رفع مسدودیت":"مسدود کردن اشتراک";
   const warning=row?.banned?(row.blocked_by_partner_ban?"این اشتراک به‌صورت استثنایی آزاد می‌شود؛ حساب همکار همچنان مسدود خواهد بود.":"مسدودی این اشتراک برداشته می‌شود."):"با مسدود کردن، زمان اشتراک همچنان می‌گذرد.";
-  const cap=Number(row?.traffic_cap_gb),used=row?.used_gb==null?null:Number(row.used_gb);
+  const cap=nonnegativeGb(row?.traffic_cap_gb);
+  const used=row?.live_error?null:nonnegativeGb(row?.used_gb);
   return <div className="space-y-4">
     <PageHead title="جزئیات اشتراک" back={{href:back,label:fromPartner?"همکار":"اشتراک‌ها"}}/>
     {error&&!confirm&&<Banner>{error}</Banner>}
@@ -127,10 +129,10 @@ function Detail({ id }: { id:string }) {
           ["تاریخ انقضا",<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>],["زمان باقی‌مانده",formatDays(row.days_left)],
         ]}/></section>
         <section className="pc-card space-y-3"><h2 className="pc-section-title">مصرف ترافیک</h2>
+          <UsageMeter usedGb={row.live_error ? null : row.used_gb} capGb={row.traffic_cap_gb} />
           {row.live_error ? <Banner>{row.live_error}</Banner> : <>
-            {used!==null&&Number.isFinite(used)&&cap>0&&<progress className="pc-progress" value={Math.min(used,cap)} max={cap} aria-label="مصرف ترافیک"/>}
             {row.used_at_jalali&&<p className="pc-quiet">زمان دریافت: <bdi dir="ltr">{row.used_at_jalali}</bdi></p>}
-            <Facts rows={[["مصرف",formatGb(row.used_gb)],["حجم مانده",formatGb(used!==null&&cap>0?Math.max(0,cap-used):null)],["دانلود",formatGb(row.download_gb)],["آپلود",formatGb(row.upload_gb)]]}/>
+            <Facts rows={[["مصرف",formatGb(row.used_gb)],["حجم مانده",formatGb(used!==null&&cap!==null&&cap>0?Math.max(0,cap-used):null)],["دانلود",formatGb(row.download_gb)],["آپلود",formatGb(row.upload_gb)]]}/>
             {row.subscribe_url ? <div className="pc-copy-control"><input className={inputClass} dir="ltr" readOnly aria-label="لینک اشتراک" value={row.subscribe_url}/><Button tone="ghost" onClick={()=>copy(row.subscribe_url)}><Icon name="copy"/>{copied===row.subscribe_url?"کپی شد":"کپی"}</Button></div>:
              <span className="pc-quiet">لینک از پنل دریافت نشد.</span>}
           </>}

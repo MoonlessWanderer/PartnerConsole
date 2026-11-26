@@ -21,6 +21,8 @@ export type Preset = {
 export type ManagedProduct = Product & Permissions & {
   version: number;
   description: string | null;
+  price_per_gb_exact?: string;
+  price_per_day_exact?: string;
   archived: boolean;
   min_order_gb: string | null;
   max_order_gb: string | null;
@@ -41,6 +43,8 @@ export type PartnerProductRelation = {
   purchase_allowed: boolean | null;
   price_per_gb: number | null;
   price_per_day: number | null;
+  price_per_gb_exact?: string | null;
+  price_per_day_exact?: string | null;
   effective_price_per_gb: number;
   effective_price_per_day: number;
   effective_purchase_allowed: boolean;
@@ -76,4 +80,63 @@ export function pageFor<T>(rows: T[], page: number) {
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const current = Math.max(1, Math.min(pages, Number.isInteger(page) ? page : 1));
   return { current, pages, rows: rows.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE) };
+}
+
+export type EditValue = string | boolean | null;
+export type EditField<K extends string = string> = {
+  key: K;
+  label: string;
+  numbers?: boolean;
+  financial?: boolean;
+  labels?: Record<string, string>;
+};
+export type EditDifference<K extends string = string> = {
+  field: EditField<K>;
+  draft: EditValue;
+  latest: EditValue;
+  edited: boolean;
+  overlaps: boolean;
+};
+export type EditChoices<K extends string = string> = Partial<Record<K, "draft" | "latest">>;
+
+// Normalize only for equality. The draft keeps the exact input the user entered.
+function canonicalEditValue(value: EditValue, numeric: boolean) {
+  if (typeof value !== "string") return value;
+  const text = value.trim();
+  if (!numeric || !/^[+\-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) return text;
+  const [int, fraction = ""] = text.replace(/^[+\-]/, "").split(".");
+  const whole = int.replace(/^0+(?=\d)/, "") || "0";
+  const decimal = fraction.replace(/0+$/, "");
+  const sign = text.startsWith("-") && (whole !== "0" || decimal) ? "-" : "";
+  return sign + whole + (decimal ? "." + decimal : "");
+}
+
+export function sameEditValue(a: EditValue, b: EditValue, field: EditField) {
+  return canonicalEditValue(a, !!field.numbers) === canonicalEditValue(b, !!field.numbers);
+}
+
+export function editDifferences<K extends string>(base: Record<K, EditValue>, draft: Record<K, EditValue>, latest: Record<K, EditValue>, fields: readonly EditField<K>[]): EditDifference<K>[] {
+  return fields.flatMap(field => {
+    const {key} = field;
+    if (sameEditValue(base[key], latest[key], field)) return [];
+    const edited = !sameEditValue(base[key], draft[key], field);
+    return [{field, draft:draft[key], latest:latest[key], edited, overlaps:edited && !sameEditValue(draft[key], latest[key], field)}];
+  });
+}
+
+export function reconcileEdit<K extends string, T extends Record<K, EditValue>>(base: T, draft: T, latest: T, fields: readonly EditField<K>[], choices: EditChoices<K>): T {
+  const result = {...latest};
+  for (const field of fields) {
+    const key = field.key;
+    const mineChanged = !sameEditValue(base[key], draft[key], field);
+    const remoteChanged = !sameEditValue(base[key], latest[key], field);
+    if (mineChanged && (!remoteChanged || choices[key] === "draft")) result[key] = draft[key];
+  }
+  return result;
+}
+
+export function changedEditFields<K extends string, T extends Record<K, EditValue>>(base: T, draft: T, fields: readonly EditField<K>[]): Partial<T> {
+  const changes:Partial<T> = {};
+  for (const field of fields) if (!sameEditValue(base[field.key], draft[field.key], field)) changes[field.key] = draft[field.key];
+  return changes;
 }

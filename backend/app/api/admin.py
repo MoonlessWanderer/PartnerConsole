@@ -206,7 +206,7 @@ def list_products(db: Session = Depends(get_db), _: AdminUser = Depends(current_
         .scalars()
         .all()
     )
-    return {"items": [present_product(row) for row in rows]}
+    return {"items": [present_product(row, exact_prices=True) for row in rows]}
 
 
 @router.post("/products")
@@ -236,7 +236,7 @@ def create_product(body: ProductIn, db: Session = Depends(get_db), _: AdminUser 
     db.add(product)
     try:
         db.flush()
-        result = {"product": present_product(product), "warnings": plan_warnings(plan, domain)}
+        result = {"product": present_product(product, exact_prices=True), "warnings": plan_warnings(plan, domain)}
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -249,7 +249,7 @@ def get_product(product_id: int, db: Session = Depends(get_db), _: AdminUser = D
     product = db.get(Product, product_id)
     if product is None:
         raise AppError("محصول پیدا نشد", 404)
-    return present_product(product)
+    return present_product(product, exact_prices=True)
 
 
 @router.patch("/products/{product_id}")
@@ -263,7 +263,7 @@ def update_product(
     product, warnings = update_product_fields(
         db, product_id, body.version, body.model_dump(exclude_unset=True, exclude={"version"}), client_for_panel,
     )
-    result = {"product": present_product(product), "warnings": warnings}
+    result = {"product": present_product(product, exact_prices=True), "warnings": warnings}
     db.commit()
     return result
 
@@ -277,6 +277,16 @@ def product_partners(product_id: int, db: Session = Depends(get_db), _: AdminUse
     relations = {row.partner_id: row for row in db.scalars(select(PartnerProductPolicy).where(
         PartnerProductPolicy.product_id == product.id)).all()}
     return {"items": [relation_view(EffectivePolicy(product, partner, relations.get(partner.id))) for partner in partners]}
+
+
+@router.get("/products/{product_id}/partners/{partner_id}")
+def get_product_partner(product_id: int, partner_id: int, db: Session = Depends(get_db),
+                        _: AdminUser = Depends(current_admin)):
+    product = db.get(Product, product_id)
+    partner = db.get(Partner, partner_id)
+    if product is None or partner is None:
+        raise AppError("محصول یا همکار پیدا نشد", 404)
+    return relation_view(resolve_policy(db, product, partner))
 
 
 @router.patch("/products/{product_id}/partners/{partner_id}")
@@ -383,7 +393,7 @@ def _partner_credits(db: Session, partner: Partner) -> list[dict]:
         credit = credits.get(product.id)
         items.append(
             {
-                **present_product(product),
+                **present_product(product, exact_prices=True),
                 "credit_gb": dec_str(credit.credit_gb) if credit else "0",
                 "credit_days": int(credit.credit_days) if credit else 0,
                 "relation": relation_view(EffectivePolicy(product, partner, relations.get(product.id))),

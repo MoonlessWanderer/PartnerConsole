@@ -4,11 +4,11 @@ import { Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { api, ApiError, sessionToken } from "@/lib/api";
 import { faDigits, formatAmount, formatDate, formatDays, formatGb, formatInt, formatToman, STATUS_LABEL } from "@/lib/format";
-import { type ManagedPartner, type PartnerDetail, type PartnerProductRelation, type PartnerProductCredit, pageFor, partnerStatus } from "@/lib/management";
+import { type ManagedPartner, type PartnerDetail, type PartnerProductRelation, type PartnerProductCredit, pageFor, partnerStatus, changedEditFields, editDifferences, reconcileEdit, type EditChoices, type EditField } from "@/lib/management";
 import type { SubscriptionRow } from "@/lib/types";
 import { Badge, Banner, Button, Field, NumericInput, inputClass } from "@/components/ui";
 import { ActionLink, Facts, PageHead, ResponsiveTable, Wallet } from "@/components/Design";
-import { ManagementLoading, Money, Pagination, PartnerBadge, PrivacyGate, ProductBadge, RelationEditor } from "@/components/Management";
+import { EditConflictReview, isEditConflict, useEditRecord, ManagementLoading, Money, Pagination, PartnerBadge, PrivacyGate, ProductBadge, RelationEditor } from "@/components/Management";
 import { FinancialValue, FluidTabs, usePreferences } from "@/components/Preferences";
 import { Modal } from "@/components/Modal";
 import { PartnerSecurity } from "@/components/PartnerSecurity";
@@ -141,9 +141,21 @@ function PartnerSubscriptions({partnerId,context,initialQuery,initialPage}:{part
   </div>;
 }
 
+const partnerDraft = (partner: PartnerDetail) => ({
+  username:partner.username, display_name:partner.display_name || "", admin_note:partner.admin_note || "",
+  sales_suspended:partner.sales_suspended,
+});
+type PartnerField = keyof ReturnType<typeof partnerDraft>;
+const profileFields: EditField<PartnerField>[] = [
+  {key:"username",label:"نام کاربری"},{key:"display_name",label:"نام نمایشی"},{key:"admin_note",label:"یادداشت خصوصی مدیر"},
+];
+const partnerFields: EditField<PartnerField>[] = [
+  ...profileFields, {key:"sales_suspended",label:"تعلیق فروش",labels:{true:"متوقف",false:"فعال"}},
+];
+
 function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSubPage}:{initial:PartnerDetail;context:URLSearchParams;initialTab:string;initialSubQuery:string;initialSubPage:number}){
   const [selected,setSelected]=useState(initial);
-  const [profile,setProfile]=useState({username:initial.username,display_name:initial.display_name||"",admin_note:initial.admin_note||""});
+  const [profile,setProfile]=useState(() => partnerDraft(initial));
   const [tab,setTab]=useState(tabs.some(t=>t.id===initialTab)?initialTab:"profile");
   const [visited,setVisited]=useState(()=>new Set([tabs.some(t=>t.id===initialTab)?initialTab:"profile"]));
   function changeTab(id:string){setTab(id);setVisited(previous=>new Set([...previous,id]));}
@@ -153,34 +165,85 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
   const [confirm,setConfirm]=useState<"sales"|"ban"|null>(null);
   const locked=useRef(false);
   const base=root+"/"+selected.id,suffix=querySuffix(context);
-  async function mutation(action:()=>Promise<void>){
-    if(locked.current)return;
+  const reviewSession=useRef(sessionToken());
+  const review=useEditRecord(session=>api<PartnerDetail>(base,{reviewSession:session}));
+  const baseline=partnerDraft(selected);
+  const retrySales=profile.sales_suspended!==baseline.sales_suspended;
+  const blocked=pending||review.active;
+
+  function installPartner(latest: PartnerDetail) {
+    setSelected(previous => {
+      const known = new Map(previous.credits.map(product => [product.id,product.relation]));
+      return {...latest,credits:latest.credits.map(product => {
+        const relation = known.get(product.id);
+        return relation && (!product.relation || relation.version > product.relation.version) ? {...product,relation} : product;
+      })};
+    });
+  }
+
+  async function mutation(action:()=>Promise<void>, intendedSales?: boolean){
+    if(locked.current||review.active)return;
     locked.current=true;setPending(true);setError("");setNotice("");
     try{await action();}
-    catch(err){setError(err instanceof Error?err.message:"عملیات ناموفق بود.");}
+    catch(err){
+      if (isEditConflict(err)) {
+        if (intendedSales !== undefined) setProfile(old=>({...old,sales_suspended:intendedSales}));
+        setConfirm(null);
+        void review.load(err.message);
+      } else setError(err instanceof Error?err.message:"عملیات ناموفق بود.");
+    }
     finally{locked.current=false;setPending(false);}
   }
+
   function saveProfile(e:FormEvent){
     e.preventDefault();
+    const changes=changedEditFields(baseline,profile,profileFields);
+    if(!Object.keys(changes).length)return;
     void mutation(async()=>{
-      const saved=await api<PartnerDetail>(base,{method:"PATCH",body:{username:profile.username,display_name:profile.display_name.trim()||null,admin_note:profile.admin_note.trim()||null,version:selected.version}});
-      setSelected(saved);setProfile({username:saved.username,display_name:saved.display_name||"",admin_note:saved.admin_note||""});setNotice("مشخصات همکار ذخیره شد.");
+      const body={
+        ...changes,version:selected.version,
+        ...(changes.display_name===undefined?{}:{display_name:changes.display_name.trim()||null}),
+        ...(changes.admin_note===undefined?{}:{admin_note:changes.admin_note.trim()||null}),
+      };
+      const saved=await api<PartnerDetail>(base,{method:"PATCH",body,reviewSession:reviewSession.current});
+      installPartner(saved);
+      setProfile({...partnerDraft(saved),...(retrySales?{sales_suspended:profile.sales_suspended}:{})});
+      setNotice("مشخصات همکار ذخیره شد.");
     });
   }
+
   function changeState(){
-    if(confirm==="sales")void mutation(async()=>{
-      const saved=await api<PartnerDetail>(base,{method:"PATCH",body:{version:selected.version,sales_suspended:!selected.sales_suspended}});
-      setSelected(saved);setConfirm(null);setNotice("وضعیت فروش تغییر کرد.");
-    });
-    else if(confirm==="ban")void mutation(async()=>{
-      await api(base+(selected.banned?"/unban":"/ban"),{method:"POST"});
+    if(confirm==="sales"){
+      const intendedSales=retrySales?profile.sales_suspended:!selected.sales_suspended;
+      void mutation(async()=>{
+        const saved=await api<PartnerDetail>(base,{method:"PATCH",body:{version:selected.version,sales_suspended:intendedSales},reviewSession:reviewSession.current});
+        const keep=changedEditFields(baseline,profile,profileFields);
+        installPartner(saved);setProfile({...partnerDraft(saved),...keep});setConfirm(null);setNotice("وضعیت فروش تغییر کرد.");
+      },intendedSales);
+    } else if(confirm==="ban")void mutation(async()=>{
+      await api(base+(selected.banned?"/unban":"/ban"),{method:"POST",reviewSession:reviewSession.current});
       setConfirm(null);setNotice("وضعیت مسدودی حساب تغییر کرد.");
-      try{setSelected(await api<PartnerDetail>(base));}
-      catch{setError("وضعیت حساب تغییر کرد اما بارگیری مجدد ممکن نشد. صفحه را دوباره باز کنید.");}
+      try{
+        const latest=await api<PartnerDetail>(base,{reviewSession:reviewSession.current});
+        if(latest.version!==selected.version && Object.keys(changedEditFields(baseline,profile,partnerFields)).length){
+          void review.load("مشخصات همکار هم تغییر کرده است؛ نسخهٔ تازه را بررسی کنید.",latest);
+        } else {
+          if(latest.version!==selected.version)setProfile(partnerDraft(latest));
+          installPartner(latest);
+        }
+      } catch{setError("وضعیت حساب تغییر کرد اما بارگیری مجدد ممکن نشد. صفحه را دوباره باز کنید.");}
     });
   }
+
+  function applyLatest(latest: PartnerDetail, choices: EditChoices<PartnerField>) {
+    setProfile(reconcileEdit(baseline,profile,partnerDraft(latest),partnerFields,choices));
+    installPartner(latest);
+    review.clear();
+    setNotice("انتخاب‌ها در فرم اعمال شد. برای ثبت پیش‌نویس، بخش مورد نظر را ذخیره کنید.");
+  }
+
   function relationSaved(productId:number,relation:PartnerProductRelation){
-    setSelected(old=>({...old,credits:old.credits.map(p=>p.id===productId?{...p,relation}:p)}));
+    setSelected(old=>({...old,credits:old.credits.map(p=>p.id===productId&&(!p.relation||p.relation.version<=relation.version)?{...p,relation}:p)}));
   }
   const allowed=selected.credits.filter(p=>p.relation?.effective_purchase_allowed).length;
   return <div className="space-y-4">
@@ -188,7 +251,7 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
     <div className="pc-identity flex-wrap">
       <span className="pc-avatar">{(selected.display_name||selected.username)[0]?.toUpperCase()}</span>
       <div className="min-w-0"><bdi dir="ltr" className="break-all font-bold">{selected.username}</bdi><div className="pc-quiet">شناسهٔ {formatInt(selected.id)}</div></div>
-      <div className="ms-auto flex items-center flex-wrap gap-2"><PartnerBadge partner={selected}/>{selected.banned&&selected.sales_suspended&&<Badge tone="warn">فروش متوقف</Badge>}<Button tone="ghost" disabled={pending} onClick={()=>setConfirm("sales")}>{selected.sales_suspended?"ازسرگیری فروش":"تعلیق فروش"}</Button></div>
+      <div className="ms-auto flex items-center flex-wrap gap-2"><PartnerBadge partner={selected}/>{selected.banned&&selected.sales_suspended&&<Badge tone="warn">فروش متوقف</Badge>}<Button tone="ghost" disabled={blocked} onClick={()=>setConfirm("sales")}>{retrySales?"بررسی دوبارهٔ تغییر فروش":selected.sales_suspended?"ازسرگیری فروش":"تعلیق فروش"}</Button></div>
     </div>
     <div className="pc-card grid grid-cols-1 sm:grid-cols-3 gap-3">
       <div><p className="pc-quiet">موجودی تومان</p><strong><Money value={selected.balance_toman}/></strong></div>
@@ -197,15 +260,17 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
     </div>
     <FluidTabs items={tabs} value={tab} onChange={changeTab} idPrefix="partner"/>
     {error&&!confirm&&<Banner>{error}</Banner>}{notice&&<Banner tone="ok">{notice}</Banner>}
+    {review.review&&<EditConflictReview review={review.review} retry={review.retry}
+      compare={latest=>editDifferences(baseline,profile,partnerDraft(latest),partnerFields)} apply={applyLatest}/>}
     <div id="partner-panel-profile" hidden={tab!=="profile"} role="tabpanel" aria-labelledby="partner-tab-profile">
       <div className="pc-grid-two">
         <form className="pc-card pc-form-card" onSubmit={saveProfile}>
           <h2 className="pc-section-title">اطلاعات همکار</h2>
-          <Field label="نام کاربری"><input className={inputClass} dir="ltr" required pattern={partnerPattern} value={profile.username} onChange={e=>setProfile({...profile,username:e.target.value})}/></Field>
-          <Field label="نام نمایشی (اختیاری)"><input className={inputClass} maxLength={120} value={profile.display_name} onChange={e=>setProfile({...profile,display_name:e.target.value})}/></Field>
-          <Field label="یادداشت خصوصی مدیر"><textarea className={inputClass} rows={4} maxLength={4000} value={profile.admin_note} onChange={e=>setProfile({...profile,admin_note:e.target.value})}/></Field>
+          <Field label="نام کاربری"><input className={inputClass} dir="ltr" required pattern={partnerPattern} disabled={blocked} value={profile.username} onChange={e=>setProfile({...profile,username:e.target.value})}/></Field>
+          <Field label="نام نمایشی (اختیاری)"><input className={inputClass} maxLength={120} disabled={blocked} value={profile.display_name} onChange={e=>setProfile({...profile,display_name:e.target.value})}/></Field>
+          <Field label="یادداشت خصوصی مدیر"><textarea className={inputClass} rows={4} maxLength={4000} disabled={blocked} value={profile.admin_note} onChange={e=>setProfile({...profile,admin_note:e.target.value})}/></Field>
           <p className="pc-quiet">این یادداشت فقط برای مدیر نمایش داده می‌شود.</p>
-          <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={pending}>ذخیرهٔ مشخصات</Button>
+          <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={blocked}>ذخیرهٔ مشخصات</Button>
         </form>
         <section className="pc-card space-y-4">
           <h2 className="pc-section-title">اطلاعات حساب</h2>
@@ -213,7 +278,7 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
           <div className="space-y-2">
             <h3 className="font-bold text-sm">مسدودی حساب</h3>
             <p className="pc-quiet">{selected.banned?"رفع مسدودی فقط اشتراک‌هایی را باز می‌کند که به دلیل مسدودی همکار متوقف شده‌اند.":"مسدودی حساب ورود همکار و اشتراک‌های باز او را می‌بندد. این اقدام با تعلیق فروش متفاوت است."}</p>
-            <Button tone={selected.banned?"ghost":"danger"} disabled={pending} onClick={()=>setConfirm("ban")}>{selected.banned?"رفع مسدودی حساب":"مسدود کردن حساب"}</Button>
+            <Button tone={selected.banned?"ghost":"danger"} disabled={blocked} onClick={()=>setConfirm("ban")}>{selected.banned?"رفع مسدودی حساب":"مسدود کردن حساب"}</Button>
           </div>
         </section>
       </div>
@@ -233,7 +298,7 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
     <div id="partner-panel-security" hidden={tab!=="security"} role="tabpanel" aria-labelledby="partner-tab-security">{visited.has("security")&&<PartnerSecurity partnerId={selected.id}/>}</div>
     {confirm&&<Modal title={confirm==="sales"?(selected.sales_suspended?"ازسرگیری فروش":"تعلیق فروش"):(selected.banned?"رفع مسدودی حساب":"مسدودی حساب")} error={error} onClose={()=>{if(!pending)setConfirm(null);}}>
       <Banner tone="warn">{confirm==="sales"?(selected.sales_suspended?"خریدهای جدید دوباره طبق مجوزها و دسترسی محصولات قابل انجام خواهند بود.":"ساخت، افزایش، تمدید و خرید جدید با تومان یا اعتبار محصول متوقف می‌شود. سرویس مشتریان قطع نمی‌شود و مدیریت غیرخریدی طبق مجوزها باقی می‌ماند."):(selected.banned?"فقط اشتراک‌هایی باز می‌شوند که به‌خاطر مسدودی همکار بسته شده‌اند.":"مسدودی حساب ورود همکار و اشتراک‌های باز او را می‌بندد.")}</Banner>
-      <div className="mt-4 flex gap-2 flex-wrap"><Button disabled={pending} tone={confirm==="ban"&&!selected.banned?"danger":"primary"} onClick={changeState}>{pending?"در حال ثبت…":"تأیید"}</Button><Button disabled={pending} tone="ghost" onClick={()=>setConfirm(null)}>انصراف</Button></div>
+      <div className="mt-4 flex gap-2 flex-wrap"><Button disabled={blocked} tone={confirm==="ban"&&!selected.banned?"danger":"primary"} onClick={changeState}>{pending?"در حال ثبت…":"تأیید"}</Button><Button disabled={blocked} tone="ghost" onClick={()=>setConfirm(null)}>انصراف</Button></div>
     </Modal>}
   </div>;
 }

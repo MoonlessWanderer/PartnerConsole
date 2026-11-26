@@ -249,7 +249,9 @@ def get_ledger_receipt(db: Session, ledger_id: int, owner: int | None):
 def timeline(db: Session, owner: int | None, subscription_id: int | None, limit: int):
     filters = _op_filters(owner)
     if subscription_id is not None:
-        filters.append(or_(PanelOperation.subscription_id == subscription_id, _json_number(db, "$.subscription_id") == subscription_id))
+        # Deletion clears the FK, but preserves the historical ID in the journal.
+        # SQLite may reuse that number for a different subscription.
+        filters.append(PanelOperation.subscription_id == subscription_id)
     operations = db.scalars(select(PanelOperation).where(*filters).order_by(PanelOperation.created_at.desc(), PanelOperation.id.desc()).limit(limit)).all()
     rows = [] if subscription_id is not None else db.scalars(select(WalletLedger).where(*_ledger_filters(owner), WalletLedger.reason == "admin_adjust").order_by(WalletLedger.created_at.desc(), WalletLedger.id.desc()).limit(limit)).all()
     entries = [(op.created_at, operation_receipt(op)) for op in operations]

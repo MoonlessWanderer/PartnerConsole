@@ -136,6 +136,10 @@ def relation_view(policy: EffectivePolicy) -> dict:
         "purchase_allowed": relation.purchase_allowed if relation else None,
         "price_per_gb": relation.price_per_gb if relation else None,
         "price_per_day": relation.price_per_day if relation else None,
+        # The editor compares decimal strings so adjacent 64-bit integers
+        # remain distinguishable after JSON is parsed by JavaScript.
+        "price_per_gb_exact": str(relation.price_per_gb) if relation and relation.price_per_gb is not None else None,
+        "price_per_day_exact": str(relation.price_per_day) if relation and relation.price_per_day is not None else None,
         "effective_price_per_gb": policy.price_per_gb,
         "effective_price_per_day": policy.price_per_day,
         "effective_purchase_allowed": policy.purchase_allowed,

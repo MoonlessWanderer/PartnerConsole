@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
-import { api, clearSession, logoutSession, sessionToken, sessionUsername } from "@/lib/api";
+import { api, clearSession, logoutSession, sessionRole, sessionToken, sessionUsername } from "@/lib/api";
 import { Banner, Button, Skeleton } from "@/components/ui";
 import { PrivacyToggle, ThemeSelector, usePreferences } from "@/components/Preferences";
 import { NotificationCenter } from "@/components/Notifications";
@@ -21,14 +21,15 @@ export function AppShell({ role, items, loginPath, children }: {
   const router = useRouter();
   const [activeSession, setActiveSession] = useState<string | null>(null);
   const [username, setUsername] = useState("");
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
+  const [failedLogout, setFailedLogout] = useState<string | null>(null);
+  const [pendingLogout, setPendingLogout] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [offline, setOffline] = useState(false);
   const { collapsed, setCollapsed } = usePreferences();
   const drawer = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLElement | null>(null);
-  const submitting = useRef(false);
+  const submitting = useRef<string | null>(null);
+  const pending = activeSession !== null && pendingLogout === activeSession;
   const roleLabel = role === "partner" ? "پنل همکار" : "پنل مدیریت";
   const home = role === "partner" ? "/partner" : "/admin";
   const current = items.find(item => pathname === item.href || (item.href !== home && pathname.startsWith(item.href + "/")));
@@ -87,20 +88,28 @@ export function AppShell({ role, items, loginPath, children }: {
   }, [open, activeSession]);
 
   async function logout() {
-    if (submitting.current) return;
-    submitting.current = true;
-    setPending(true);
-    setError("");
+    const token = activeSession;
+    const isCurrent = () => token === sessionToken() && role === sessionRole();
+    if (!token || !isCurrent() || submitting.current === token) return;
+    submitting.current = token;
+    setPendingLogout(token);
+    setFailedLogout(null);
     try {
-      await logoutSession(role);
-      clearSession();
-      router.replace(loginPath);
+      await logoutSession(role, token);
+      if (isCurrent()) {
+        clearSession();
+        router.replace(loginPath);
+      }
     } catch {
-      setOpen(false);
-      setError("خروج انجام نشد. اتصال اینترنت را بررسی کنید و دوباره روی خروج بزنید.");
+      if (isCurrent()) {
+        setOpen(false);
+        setFailedLogout(token);
+      }
     } finally {
-      submitting.current = false;
-      setPending(false);
+      if (submitting.current === token) {
+        submitting.current = null;
+        setPendingLogout(null);
+      }
     }
   }
 
@@ -155,7 +164,7 @@ export function AppShell({ role, items, loginPath, children }: {
       </header>
       <main className="pc-main">
         {offline && <div className="mb-4"><Banner tone="warn">اینترنت قطع است. عملیات حساس و مالی آفلاین ثبت نمی‌شوند؛ پس از اتصال دوباره وضعیت را بررسی کنید.</Banner></div>}
-        {error && <div className="mb-4"><Banner>{error}</Banner></div>}
+        {failedLogout === activeSession && <div className="mb-4"><Banner>خروج انجام نشد. اتصال اینترنت را بررسی کنید و دوباره روی خروج بزنید.</Banner></div>}
         <Fragment key={activeSession}><div className="pc-page-motion">{children}</div></Fragment>
       </main>
       <nav className="pc-mobile-nav" aria-label="ناوبری پایین">

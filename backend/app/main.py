@@ -12,7 +12,7 @@ from app.api.router import api
 from app.core.config import settings
 from starlette.exceptions import HTTPException
 
-from app.core.errors import AppError, SERVICE_ERROR, public_error
+from app.core.errors import AppError, EditConflict, SERVICE_ERROR, public_error
 from app.services.consent import ConsentConflict
 from app.core.request_limits import BodyLimitMiddleware
 from app.services.bootstrap import recover_pending_operations, require_database_ready, seed_admin, upgrade_database
@@ -83,6 +83,8 @@ async def app_error_handler(_request: Request, exc: AppError):
     detail = public_error(exc)
     if isinstance(exc, ConsentConflict):
         return error_response(409, "financial_consent", detail)
+    if isinstance(exc, EditConflict):
+        return error_response(409, "edit_conflict", detail)
     code = "request_rejected" if exc.status_code < 500 else (
         "operation_status" if detail != SERVICE_ERROR else "service_error"
     )

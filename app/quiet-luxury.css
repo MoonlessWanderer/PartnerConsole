@@ -309,10 +309,12 @@ a.pc-list-row:hover { background:var(--pc-icon-tint); }
 
 .pc-identity { display:flex; align-items:center; gap:10px; min-width:0; }
 .pc-identity .pc-avatar { width:48px;height:48px; }
-.pc-progress { appearance:none; width:100%; height:9px; direction:ltr; overflow:hidden; border:0; border-radius:99px; background:var(--pc-icon-tint); }
-.pc-progress::-webkit-progress-bar { background:var(--pc-icon-tint); }
-.pc-progress::-webkit-progress-value { background:var(--pc-brand); border-radius:99px; }
-.pc-progress::-moz-progress-bar { background:var(--pc-brand); border-radius:99px; }
+.pc-progress { width:100%; height:9px; direction:ltr; overflow:hidden; border-radius:99px; background:var(--pc-icon-tint); }
+.pc-progress-fill { display:block; height:100%; border-radius:inherit; background:var(--pc-usage-color,var(--pc-brand)); transform-origin:left; animation:pc-usage-fill-in .22s ease-out both; transition:width .22s ease,background-color .22s ease; }
+.pc-usage-meter[data-level="warn"] { --pc-usage-color:var(--pc-warning); }
+.pc-usage-meter[data-level="danger"] { --pc-usage-color:var(--pc-danger); }
+@keyframes pc-usage-fill-in { from { transform:scaleX(0); } to { transform:scaleX(1); } }
+@media (prefers-reduced-motion:reduce) { .pc-progress-fill { animation:none!important; transition:none!important; } }
 .pc-quote-total { border:1px solid var(--pc-border); border-radius:8px; padding:12px 14px; color:var(--pc-brand-deep); background:var(--pc-nav-active); }
 .pc-quote-total > div { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; }
 .pc-quote-total dt { font-size:13px; font-weight:500; }
@@ -339,7 +341,7 @@ a.pc-list-row:hover { background:var(--pc-icon-tint); }
 .pc-copy-control button { flex:none; }
 .pc-usage-meter { display:grid; gap:6px; margin-block:8px; }
 .pc-usage-caption { display:flex; align-items:baseline; justify-content:space-between; gap:8px; font-size:13px; }
-.pc-usage-caption bdi { flex:none; color:var(--pc-brand); font-variant-numeric:tabular-nums; font-weight:700; }
+.pc-usage-caption bdi { flex:none; color:var(--pc-usage-color,var(--pc-brand)); font-variant-numeric:tabular-nums; font-weight:700; }
 .pc-management-danger .pc-icon-tile { background:var(--pc-danger-bg); color:var(--pc-danger); }
 .pc-showcase-controls, .pc-showcase-buttons, .pc-showcase-status { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 @media (max-width:680px) {

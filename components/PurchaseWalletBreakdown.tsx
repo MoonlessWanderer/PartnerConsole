@@ -17,13 +17,13 @@ export function PurchaseWalletBreakdown({
   return (
     <>
       <h3>از کیف پول</h3>
-      <dl className={styles.wallet}>
+      <dl className={styles.wallet} aria-label="تفکیک پرداخت از کیف پول">
         <div>
-          <dt>{volume.format(Number(gb))} گیگ × <FinancialValue>{formatToman(gbRate)}</FinancialValue></dt>
+          <dt><FinancialValue>{volume.format(Number(gb))} گیگ</FinancialValue> × <FinancialValue>{formatToman(gbRate)}</FinancialValue></dt>
           <dd><FinancialValue>{formatToman(gbCost)}</FinancialValue></dd>
         </div>
         <div>
-          <dt>{formatDays(days)} × <FinancialValue>{formatToman(dayRate)}</FinancialValue></dt>
+          <dt><FinancialValue>{formatDays(days)}</FinancialValue> × <FinancialValue>{formatToman(dayRate)}</FinancialValue></dt>
           <dd><FinancialValue>{formatToman(dayCost)}</FinancialValue></dd>
         </div>
       </dl>

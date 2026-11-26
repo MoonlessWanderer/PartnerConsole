@@ -29,6 +29,8 @@ from app.services import money_sync
 from app.services.subscriptions import Actor, create_subscription, increase_subscription, set_partner_ban, update_note
 from test_billing import seed, gateway, PanelSim, NOW, jalali
 from test_mysql_compatibility import migration_config
+from test_stage6_http import api_env, deletion_panel
+from test_timeline_identity import run_subscription_timeline_lifecycle
 
 
 def isolated_mysql_url(raw):
@@ -317,3 +319,9 @@ def test_mysql_uncertain_panel_result_stays_pending_and_recovers_once(mysql_engi
                                                      PanelOperation.status == 'pending')) is None
         assert not db.scalars(select(WalletLedger).where(WalletLedger.partner_id == pid,
                                                          WalletLedger.reason == 'operation_rollback')).all()
+
+
+def test_mysql_live_timeline_after_delete(mysql_engine, tmp_path, deletion_panel):
+    env = api_env(tmp_path, deletion_panel[0])
+    env['DATABASE_URL'] = os.environ['PARTNERPANEL_MYSQL_TEST_URL']
+    run_subscription_timeline_lifecycle(tmp_path, deletion_panel, env, mysql_engine, reuses_id=False)

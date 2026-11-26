@@ -16,7 +16,7 @@ export function QuoteBox({ quote }: { quote: Quote | null }) {
     ["حجم و مدت لازم", <>{formatGb(quote.need_gb)} و {formatDays(quote.need_days)}</>],
     ["سهم اعتبار", <FinancialValue>{formatGb(quote.gb_from_credit)} و {formatDays(quote.days_from_credit)}</FinancialValue>],
     ["نرخ هر گیگ / روز", <FinancialValue>{formatToman(quote.price_per_gb)} / {formatToman(quote.price_per_day)}</FinancialValue>],
-    ["سهم کیف پول", <>{formatGb(quote.gb_paid)} و {formatDays(quote.days_paid)}</>],
+    ["سهم کیف پول", <FinancialValue>{formatGb(quote.gb_paid)} و {formatDays(quote.days_paid)}</FinancialValue>],
   ];
   if (Number(quote.gb_refund) > 0 || quote.days_refund > 0) {
     rows.push(["برگشت پس از تأیید پنل", <FinancialValue>{formatGb(quote.gb_refund)} و {formatDays(quote.days_refund)}</FinancialValue>]);

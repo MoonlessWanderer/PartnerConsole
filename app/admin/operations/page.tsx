@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useParams } from "next/navigation";
 import { api } from "@/lib/api";
-import { FinancialValue } from "@/components/Preferences";
+import { FinancialValue, usePreferences } from "@/components/Preferences";
 import { faDigits, formatGb, formatInt, formatToman } from "@/lib/format";
 import {
   Decision,
@@ -65,9 +65,10 @@ function PanelStateView({ op }: { op: OperationDetail }) {
 
 function EffectsView({ op, decision }: { op: Operation; decision: Decision }) {
   const result = effects(op, decision);
+  const walletEffect = /[0-9۰-۹]/.test(result.wallet) ? <FinancialValue>{result.wallet}</FinancialValue> : result.wallet;
   return (
     <div className="pc-operation-effects">
-      <Facts rows={[["کیف پول و اعتبار", result.wallet], ["دفتر حساب", result.ledger], ["پنل", result.panel]]}/>
+      <Facts rows={[["کیف پول و اعتبار", walletEffect], ["دفتر حساب", result.ledger], ["پنل", result.panel]]}/>
     </div>
   );
 }
@@ -79,10 +80,11 @@ function Amounts({ op }: { op: Operation }) {
     ["کاربر", <bdi dir="ltr">{op.username || "—"}</bdi>],
     ["همکار · محصول", `#${faDigits(op.partner_id)} · #${faDigits(op.product_id)}`],
   ];
-  if (op.charge_toman) rows.push(["هزینهٔ گرفته‌شده", <FinancialValue>{formatToman(op.charge_toman)}</FinancialValue>]);
-  if (Number(op.charge_gb_from_credit || 0) > 0) rows.push(["از اعتبار گیگ", <FinancialValue>{formatGb(op.charge_gb_from_credit)}</FinancialValue>]);
-  if (Number(op.charge_days_from_credit || 0) > 0) rows.push(["از اعتبار روز", <FinancialValue>{formatInt(op.charge_days_from_credit)} روز</FinancialValue>]);
-  if (op.gb_back) rows.push([refundLabel(op.refund_state), `${formatGb(op.gb_back)} و ${formatInt(op.days_back)} روز`]);
+  const hasCreditSplit = op.charge_gb_from_credit != null || op.charge_days_from_credit != null;
+  if (op.charge_toman || hasCreditSplit) rows.push(["هزینهٔ گرفته‌شده", <FinancialValue>{formatToman(op.charge_toman)}</FinancialValue>]);
+  if (op.charge_gb_from_credit != null) rows.push(["از اعتبار گیگ", <FinancialValue>{formatGb(op.charge_gb_from_credit)}</FinancialValue>]);
+  if (op.charge_days_from_credit != null) rows.push(["از اعتبار روز", <FinancialValue>{formatInt(op.charge_days_from_credit)} روز</FinancialValue>]);
+  if (op.gb_back) rows.push([refundLabel(op.refund_state), <FinancialValue>{formatGb(op.gb_back)} و {formatInt(op.days_back)} روز</FinancialValue>]);
   if (op.new_cap_gb) rows.push(["سقف", `${op.old_cap_gb ? `${formatGb(op.old_cap_gb)} ← ` : ""}${formatGb(op.new_cap_gb)}`]);
   rows.push(["ارسال به پنل", op.panel_applied ? "اعمال‌شده" : op.panel_sent ? "فرستاده شده، نتیجه نامعلوم" : "فرستاده نشده"]);
 
@@ -90,7 +92,7 @@ function Amounts({ op }: { op: Operation }) {
     <>
       <Facts rows={rows}/>
       {hasShortfall(op) ? (
-        <Banner tone="warn">اختلاف مالی باقی‌مانده: {formatGb(op.shortfall_gb)} و {formatInt(op.shortfall_days)} روز</Banner>
+        <Banner tone="warn">اختلاف مالی باقی‌مانده: <FinancialValue>{formatGb(op.shortfall_gb)} و {formatInt(op.shortfall_days)} روز</FinancialValue></Banner>
       ) : null}
       {error ? <Banner>{error}</Banner> : null}
       {op.resolution ? <div>تصمیم قبلی: {op.resolution === "close" ? "بستن عملیات" : "تلاش دوباره"} — {op.resolution_note || ""}</div> : null}
@@ -102,6 +104,7 @@ const root = "/admin/operations";
 
 export default function AdminOperations() {
   const {id}=useParams<{id?:string}>();
+  const { privacy, setPrivacy } = usePreferences();
   const [resolving,setResolving]=useState(false);
   const [loaded,setLoaded]=useState(false);
   const [filter, setFilter] = useState<OperationStatus | "">("attention");
@@ -147,7 +150,7 @@ export default function AdminOperations() {
   }
 
   async function submit() {
-    if (!current || inFlight.current) return;
+    if (!current || inFlight.current || privacy) return;
     const problem = formProblem(current, form);
     if (problem) {
       setError(problem);
@@ -186,6 +189,7 @@ export default function AdminOperations() {
 
   const listHref=root+"?"+new URLSearchParams({status:filter});
   const confirmation=confirming&&chosen&&current&&form.decision;
+  const revealAmounts = privacy && <Button tone="ghost" onClick={()=>setPrivacy(false)}>نمایش آگاهانهٔ مبلغ و اعتبار برای تأیید</Button>;
 
   if(!id) return <div className="space-y-4">
     <PageHead title="عملیات ناتمام" description="پیگیری وضعیت و تصمیم‌های بازیابی" />
@@ -218,8 +222,9 @@ export default function AdminOperations() {
         <Facts rows={[["شماره عملیات",faDigits(current.id)],["توضیح",form.note.trim()]]}/>
         <p className="text-sm">{chosen.summary}</p>
         <EffectsView op={current} decision={form.decision as Decision}/>
+        {revealAmounts}
         <div className="flex flex-wrap gap-2">
-          <Button tone={form.decision==="close"?"danger":"primary"} disabled={submitting} onClick={submit}>{submitting?"در حال ثبت…":"تأیید و ثبت"}</Button>
+          <Button tone={form.decision==="close"?"danger":"primary"} disabled={submitting || privacy} onClick={submit}>{submitting?"در حال ثبت…":"تأیید و ثبت"}</Button>
           <Button tone="ghost" disabled={submitting} onClick={()=>setConfirming(false)}>بازگشت</Button>
         </div>
       </section>
@@ -236,13 +241,14 @@ export default function AdminOperations() {
             <textarea className={inputClass+" min-h-24"} maxLength={NOTE_MAX} value={form.note} onChange={e=>setForm({...form,note:e.target.value})}/>
           </Field>
           {form.decision==="close"&&hasShortfall(current)&&<label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-1 pc-operation-check" checked={form.acceptShortfall} onChange={e=>setForm({...form,acceptShortfall:e.target.checked})}/>
-            <span>اختلاف {formatGb(current.shortfall_gb)} و {formatInt(current.shortfall_days)} روز را می‌پذیرم؛ این مقدار دیگر پس گرفته نمی‌شود.</span>
+            <input type="checkbox" className="mt-1 pc-operation-check" checked={form.acceptShortfall} disabled={privacy} onChange={e=>setForm({...form,acceptShortfall:e.target.checked})}/>
+            <span>اختلاف <FinancialValue>{formatGb(current.shortfall_gb)} و {formatInt(current.shortfall_days)} روز</FinancialValue> را می‌پذیرم؛ این مقدار دیگر پس گرفته نمی‌شود.</span>
           </label>}
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1 pc-operation-check" checked={form.checkedPanel} onChange={e=>setForm({...form,checkedPanel:e.target.checked})}/>
             <span>وضعیت پنل را بررسی کردم و پیامد این تصمیم را می‌دانم.</span>
           </label>
+          {form.decision === "close" && hasShortfall(current) && revealAmounts}
           {problem&&form.decision&&<p className="pc-quiet">{problem}</p>}
           <div className="flex gap-2"><Button type="submit" disabled={Boolean(problem)}>ادامه</Button><Button tone="ghost" onClick={()=>setResolving(false)}>انصراف</Button></div>
         </form>

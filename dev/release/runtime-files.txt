@@ -115,6 +115,7 @@ components/ReportsPage.tsx
 components/Shell.tsx
 components/SubscriptionFilters.tsx
 components/SubscriptionPurchase.module.css
+components/UsageMeter.tsx
 components/ui.tsx
 config/api.env.example
 config/web.env.example

@@ -12,6 +12,7 @@ import { Facts, PageHead } from "@/components/Design";
 import { Icon, IconTile, type IconName } from "@/components/Icons";
 import { FluidTabs, usePreferences } from "@/components/Preferences";
 import { QuoteBox } from "@/components/QuoteBox";
+import { UsageMeter, nonnegativeGb } from "@/components/UsageMeter";
 import { Badge, Banner, Button, Field, Skeleton, NumericInput, numericInputError, inputClass } from "@/components/ui";
 import { api, ApiError, sessionToken } from "@/lib/api";
 import { STATUS_LABEL, faDigits, formatDate, formatDays, formatGb, formatToman } from "@/lib/format";
@@ -20,15 +21,6 @@ import { Product, Quote, SubscriptionRow } from "@/lib/types";
 import styles from "./subscription-details.module.css";
 
 const subscriptionsPath = "/partner/subscriptions";
-const trafficNumber = new Intl.NumberFormat("fa-IR", { maximumFractionDigits: 2 });
-const trafficPercent = new Intl.NumberFormat("fa-IR", { style: "percent", maximumFractionDigits: 1 });
-
-function nonnegativeGb(value: string | null | undefined) {
-  if (value == null || value.trim() === "") return null;
-  const amount = Number(value);
-  return Number.isFinite(amount) && amount >= 0 ? amount : null;
-}
-
 type Mode = null | "increase" | "decrease" | "reset" | "delete" | "ban" | "link";
 
 function SubscriptionBackLink() {
@@ -214,11 +206,6 @@ export default function SubscriptionDetailPage() {
   const used = row.live_error ? null : nonnegativeGb(row.used_gb);
   const hasCap = cap !== null && cap > 0;
   const remaining = hasCap && used !== null ? Math.max(0, cap - used) : null;
-  const usedShare = hasCap && used !== null ? used / cap : null;
-  const percent = usedShare !== null && Number.isFinite(usedShare) ? trafficPercent.format(usedShare) : null;
-  const usageLabel = used === null
-    ? "مقدار مصرف در دسترس نیست."
-    : `${trafficNumber.format(used)} گیگ${hasCap ? ` از ${trafficNumber.format(cap)} گیگ` : ""} مصرف شده`;
 
   const modeTitle=mode==="increase"?"افزایش اشتراک":mode==="decrease"?"کاهش اشتراک":mode==="reset"?"ریست ترافیک":
     mode==="link"?"ریست لینک":mode==="ban"?(row.banned?"رفع مسدودی اشتراک":"مسدود کردن اشتراک"):"حذف اشتراک";
@@ -330,10 +317,7 @@ export default function SubscriptionDetailPage() {
       <section className="pc-card pc-usage-card" aria-labelledby="subscription-usage">
         <h2 id="subscription-usage" className="pc-section-title">مصرف ترافیک</h2>
         {row.live_error&&<Banner>{row.live_error}</Banner>}
-        <div className="pc-usage-meter">
-          <div className="pc-usage-caption"><span>{usageLabel}</span>{percent&&<bdi aria-hidden="true">{percent}</bdi>}</div>
-          {usedShare!==null&&percent!==null&&<progress className={`pc-progress ${styles.progress}`} data-level={usedShare>=1?"danger":usedShare>=0.8?"warn":"normal"} max={1} value={Math.min(usedShare,1)} aria-label="سهم حجم مصرف‌شده" aria-valuetext={percent}/>}
-        </div>
+        <UsageMeter usedGb={row.live_error ? null : row.used_gb} capGb={row.traffic_cap_gb} />
         <Facts rows={[["دانلود",formatGb(row.live_error?null:nonnegativeGb(row.download_gb))],["آپلود",formatGb(row.live_error?null:nonnegativeGb(row.upload_gb))],
           ["حجم باقی‌مانده",formatGb(remaining)],["سقف مصرف",formatGb(cap)]]}/>
       </section>

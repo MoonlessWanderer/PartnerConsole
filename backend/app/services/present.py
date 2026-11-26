@@ -113,7 +113,7 @@ def present_preset(preset) -> dict:
     }
 
 
-def present_product(product: Product, *, include_inactive_presets: bool = True) -> dict:
+def present_product(product: Product, *, include_inactive_presets: bool = True, exact_prices: bool = False) -> dict:
     return {
         "id": product.id,
         "panel_id": product.panel_id,
@@ -123,6 +123,10 @@ def present_product(product: Product, *, include_inactive_presets: bool = True) 
         "email_domain": product.email_domain,
         "price_per_gb": product.price_per_gb,
         "price_per_day": product.price_per_day,
+        **({
+            "price_per_gb_exact": str(product.price_per_gb),
+            "price_per_day_exact": str(product.price_per_day),
+        } if exact_prices else {}),
         "active": bool(product.active),
         "description": product.description,
         "archived": bool(product.archived),

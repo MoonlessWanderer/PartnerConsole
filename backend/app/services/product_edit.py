@@ -6,7 +6,7 @@ import json
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.core.errors import AppError
+from app.core.errors import AppError, EditConflict
 from app.core.timeutil import utcnow
 from app.models import PanelOperation, Partner, Product, Subscription
 from app.services.panels import normalize_domain, plan_warnings
@@ -14,7 +14,7 @@ from app.services.product_policy import LIMIT_FIELDS, POLICY_FIELDS, lock_produc
 
 
 def conflict():
-    return AppError("این اطلاعات پس از دریافت شما تغییر کرده است؛ دادهٔ تازه را دریافت کنید و دوباره ذخیره کنید.", 409)
+    return EditConflict()
 
 
 def nonblank(value: str, label: str) -> str:

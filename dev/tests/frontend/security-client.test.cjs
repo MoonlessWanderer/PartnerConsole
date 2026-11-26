@@ -55,8 +55,14 @@ function fixture(fetch, timers = { setTimeout, clearTimeout }) {
   function logoutButton() {
     return nodes(render(), (node) => node.type === "Button" && Array.isArray(node.props.children) && node.props.children.some(child => ["خروج", "در حال خروج…"].includes(child)))[0];
   }
+  function switchAccount() {
+    api.saveSession("replacement-token", "partner", "shop2");
+    // Reflect the render after the browser delivers the cross-tab storage event.
+    states[0] = "replacement-token";
+    states[1] = "shop2";
+  }
   return { api, storage, redirects, render, logoutButton, nodes, states, context, compile, modules,
-    resetRender: () => { index = 0; } };
+    switchAccount, resetRender: () => { index = 0; } };
 }
 
 test("logout waits for server revocation before clearing and redirecting", async () => {
@@ -106,6 +112,80 @@ for (const status of [401, 403]) {
     assert.deepEqual(f.redirects, ["/"]);
   });
 }
+
+function assertReplacementSession(f) {
+  assert.deepEqual([...f.storage], [["pp_token", "replacement-token"], ["pp_role", "partner"], ["pp_username", "shop2"]]);
+  assert.deepEqual(f.redirects, []);
+  assert.equal(f.logoutButton().props.disabled, false);
+  assert.equal(f.nodes(f.render(), node => node.type === "Banner").length, 0);
+}
+
+for (const outcome of [200, 401, 403, 500, "network", "timeout"]) {
+  test(`a delayed logout ${outcome} cannot affect the replacement account`, async () => {
+    let resolve, reject, expire, signal;
+    const timers = { setTimeout(callback) { expire = callback; return 1; }, clearTimeout() {} };
+    const f = fixture((_url, options) => {
+      assert.equal(options.headers.Authorization, "Bearer synthetic-token");
+      signal = options.signal;
+      return new Promise((done, fail) => { resolve = done; reject = fail; });
+    }, timers);
+    const pending = f.logoutButton().props.onClick();
+    f.switchAccount();
+    assertReplacementSession(f);
+    if (outcome === "timeout") expire();
+    else if (outcome === "network") reject(Error("synthetic network failure"));
+    else resolve({ ok: outcome === 200, status: outcome });
+    await pending;
+    if (outcome === "timeout") {
+      assert.equal(signal.aborted, true);
+      resolve({ ok: true, status: 200 });
+      await new Promise(resolveTurn => setImmediate(resolveTurn));
+    }
+    assertReplacementSession(f);
+  });
+}
+
+test("finishing the previous logout leaves a replacement account's own logout pending", async () => {
+  const requests = [];
+  const f = fixture((_url, options) => new Promise(done => requests.push([options.headers.Authorization, done])));
+  const before = f.logoutButton().props.onClick();
+  f.switchAccount();
+  const current = f.logoutButton().props.onClick();
+  assert.deepEqual(requests.map(([authorization]) => authorization), ["Bearer synthetic-token", "Bearer replacement-token"]);
+  requests[0][1]({ ok: true, status: 200 });
+  await before;
+  assert.equal(f.storage.get("pp_token"), "replacement-token");
+  assert.equal(f.logoutButton().props.disabled, true);
+  assert.deepEqual(f.redirects, []);
+  requests[1][1]({ ok: true, status: 200 });
+  await current;
+  assert.equal(f.storage.has("pp_token"), false);
+  assert.deepEqual(f.redirects, ["/"]);
+});
+
+for (const status of [200, 401]) {
+  test(`a delayed ordinary API ${status} cannot affect the replacement account`, async () => {
+    let resolve;
+    const f = fixture(() => new Promise(done => { resolve = done; }));
+    const pending = f.api.api("/partner/me");
+    f.switchAccount();
+    resolve({ ok: status === 200, status, json: async () => ({ username: "shop1" }) });
+    await assert.rejects(pending, error => error.status === (status === 200 ? 409 : 401));
+    assert.equal(f.context.window.location.href, undefined);
+    assertReplacementSession(f);
+  });
+}
+
+test("the previous account's financial review is rejected before submitting any request", async () => {
+  let attempted = false;
+  const f = fixture(async () => { attempted = true; throw Error("no request expected"); });
+  f.switchAccount();
+  await assert.rejects(f.api.api("/partner/subscriptions", {
+    method: "POST", body: { consent_token: "old-review" }, reviewSession: "synthetic-token",
+  }), error => error.status === 409);
+  assert.equal(attempted, false);
+  assertReplacementSession(f);
+});
 
 test("normal API unauthorized redirect behavior is preserved", async () => {
   const f = fixture(async () => ({ ok: false, status: 401, json: async () => ({ detail: "invalid" }) }));
