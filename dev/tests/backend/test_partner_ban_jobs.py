@@ -84,7 +84,7 @@ def exercise_legacy_checkpoint(fixture, monkeypatch, *, direction=True, done=1, 
         assert len(sim.updates) - before == (3 - done if direction else 0)
         if direction or done == 3:
             assert job["state"] == "completed"
-            assert db.get(Partner, owner_id).banned is direction
+            assert db.get(Partner, owner_id).banned
         else:
             assert job["state"] == "attention" and job["attention"] == 3 - done
             assert db.get(Partner, owner_id).banned
@@ -102,16 +102,16 @@ def test_sqlite_upgrade_preserves_legacy_blocking_checkpoints(tmp_path, monkeypa
         command.upgrade(migration_config(), "head")
         command.upgrade(migration_config(), "head")
         exercise_legacy_checkpoint(fixture, monkeypatch, direction=direction, done=done)
-        with pytest.raises(RuntimeError, match="must be preserved"):
+        with pytest.raises(RuntimeError, match="Older workers"):
             command.downgrade(migration_config(), "0009_account_notices")
     finally:
         engine.dispose()
 
 
-def test_sqlite_empty_job_history_allows_online_downgrade(tmp_path, monkeypatch):
+def test_sqlite_empty_job_history_allows_prior_downgrade(tmp_path, monkeypatch):
     url = f"sqlite:///{(tmp_path / 'empty-history.db').as_posix()}"
     monkeypatch.setattr(settings, "database_url", url)
-    command.upgrade(migration_config(), "head")
+    command.upgrade(migration_config(), "0012_presence_cache")
     command.downgrade(migration_config(), "0009_account_notices")
     command.upgrade(migration_config(), "head")
 
@@ -216,3 +216,29 @@ def test_upstream_independent_ban_with_outdated_local_flag_stays_independent(set
         drive_partner_ban(db, lambda _: gateway(sim))
         assert sim.users[1]["banned"] == 0
         assert sim.users[2]["banned"] == 1 and db.get(Subscription, ids[1]).banned
+
+
+def test_repeated_subscription_ban_covers_new_purchase_and_keeps_original_attribution(setup):
+    sessions, sim, owner_id, ids, _balance, _path = setup
+    actor = Actor("admin", 1)
+    with sessions() as db, gateway(sim) as client:
+        first = batches.accept(db, partner_id=owner_id, banned=True, actor=actor)
+        drive_partner_ban(db, lambda _: gateway(sim))
+        assert not db.get(Partner, owner_id).banned
+        extra, _, _ = create_subscription(
+            db, partner_id=owner_id, product_id=db.get(Subscription, ids[0]).product_id, username="added_after_batch",
+            traffic_cap_gb=5, end_date=jalali(date(2026, 6, 20)), note=None,
+            actor=Actor("partner", owner_id), gateway=client, now=NOW,
+        )
+        extra_id = extra.v2_user_id
+        db.commit()
+        repeat = batches.accept(db, partner_id=owner_id, banned=True, actor=actor)
+        assert repeat["job_id"] != first["job_id"]
+        drive_partner_ban(db, lambda _: gateway(sim))
+        assert sim.users[extra_id]["banned"] == 1
+        batches.accept(db, partner_id=owner_id, banned=False, actor=actor)
+        batches.set_account_ban(db, owner_id, True)
+        drive_partner_ban(db, lambda _: gateway(sim))
+        assert batches.status_for_partner(db, owner_id)["job"]["state"] == "completed"
+        assert db.get(Partner, owner_id).banned
+        assert all(user["banned"] == 0 for user in sim.users.values())

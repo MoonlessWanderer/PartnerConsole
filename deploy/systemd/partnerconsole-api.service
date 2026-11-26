@@ -6,7 +6,7 @@
 [Unit]
 Description=Partner Console API
 After=network-online.target
-Wants=network-online.target partnerconsole-partner-ban.service partnerconsole-presence.service
+Wants=network-online.target partnerconsole-partner-ban.service
 
 [Service]
 Type=simple

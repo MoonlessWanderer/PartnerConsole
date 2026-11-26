@@ -1592,14 +1592,20 @@ def test_http_financial_lifecycle_and_old_panel_identity(tmp_path, lab_url):
                 ban_body = {"mode": "background"}
                 old_tab = payload(api.post(partner_admin + "/ban", headers=admin), 409)
                 assert old_tab["code"] == "request_rejected"
+                payload(api.post(partner_admin + "/ban", headers=admin, json=ban_body), 409)
+                account = partner_admin + "/account-access/"
+                assert payload(api.put(account + "ban", headers=admin))["banned"]
+                payload(api.get(route, headers=partner), 403)
+                assert payload(panel.get(remote_path))["data"]["banned"] == 0
+                assert not payload(api.put(account + "unban", headers=admin))["banned"]
                 payload(api.get(route, headers=partner))
-                accepted = api.post(partner_admin + "/ban", headers=admin, json=ban_body)
+                accepted = api.post(partner_admin + "/subscription-ban", headers=admin, json=ban_body)
                 job_id = payload(accepted, 202)["job_id"]
                 status_url = accepted.headers["Location"]
-                assert payload(api.post(partner_admin + "/ban", headers=admin, json=ban_body), 202)["job_id"] == job_id
-                opposite = payload(api.post(partner_admin + "/unban", headers=admin, json=ban_body), 409)
+                assert payload(api.post(partner_admin + "/subscription-ban", headers=admin, json=ban_body), 202)["job_id"] == job_id
+                opposite = payload(api.post(partner_admin + "/subscription-unban", headers=admin, json=ban_body), 409)
                 assert opposite["code"] == "partner_ban_conflict" and opposite["job"]["id"] == job_id
-                payload(api.get(route, headers=partner), 403)
+                payload(api.get(route, headers=partner))
                 assert payload(panel.get(remote_path))["data"]["banned"] == 0
                 payload(api.get(status_url, headers=partner), 401)
 
@@ -1617,9 +1623,13 @@ def test_http_financial_lifecycle_and_old_panel_identity(tmp_path, lab_url):
                 with local_ban_worker(tmp_path, {**env, "PARTNER_BAN_PANEL_REQUESTS_PER_MINUTE": "120"}):
                     wait_job(job_id)
                     assert payload(panel.get(remote_path))["data"]["banned"] == 1
-                    reopened = payload(api.post(partner_admin + "/unban", headers=admin, json=ban_body), 202)
+                    payload(api.get(route, headers=partner))
+                    reopened = payload(api.post(partner_admin + "/subscription-unban", headers=admin, json=ban_body), 202)
+                    assert payload(api.put(account + "ban", headers=admin))["banned"]
                     wait_job(reopened["job_id"])
                     assert payload(panel.get(remote_path))["data"]["banned"] == 0
+                    payload(api.get(route, headers=partner), 403)
+                    assert not payload(api.put(account + "unban", headers=admin))["banned"]
                 payload(confirmed(api, partner, route + "/delete", "delete", sub_id=sub["id"]))
                 payload(api.post(route + "/delete", headers=partner), 404)
                 assert not payload(panel.get("/_lab/users"))["data"]

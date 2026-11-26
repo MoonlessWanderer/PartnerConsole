@@ -45,7 +45,7 @@ export const STATUS_LABEL: Record<string, string> = {
   active: "فعال",
   expired: "منقضی",
   banned: "مسدود",
-  banned_partner: "مسدود به‌خاطر همکار",
+  banned_partner: "مسدودی گروهی",
 };
 
 export const REASON_LABEL: Record<string, string> = {

@@ -12,7 +12,7 @@ from app.core.timeutil import utcnow
 from app.models import Panel, PanelOperation, Partner, PartnerBanDecision, PartnerBanJob, PartnerBanTarget, Product, Subscription
 
 ACTIVE = ("pending", "attention")
-BUSY = "تغییر مسدودی همکار ناتمام است؛ ابتدا همان عملیات را ادامه دهید"
+BUSY = "عملیات مسدودی اشتراک‌ها ناتمام است؛ ابتدا همان عملیات را ادامه دهید"
 LEGACY_ERROR = "هویت یا پیشرفت عملیات قدیمی قابل تأیید نیست"
 MODE_REQUIRED = "برای ثبت ایمن تغییر مسدودی، صفحه را تازه‌سازی کرده و وضعیت عملیات را بررسی کنید."
 REVIEW_CHANGED = "مشاهدهٔ اشتراک تغییر کرده است. وضعیت فعلی را دوباره بررسی کنید."
@@ -82,6 +82,7 @@ def job_view(job, op):
             "total": None, "applied": 0, "unchanged": 0, "attention": 0, "retrying": 0,
             "preserved": 0,
             "requests": 0, "updated_at": _iso(op.updated_at), "next_attempt_at": None,
+            "legacy_account_coupled": True,
             "last_error": LEGACY_ERROR if direction is None else None, "can_retry": False,
         }
     return {
@@ -96,6 +97,7 @@ def job_view(job, op):
         "attention": job.attention,
         "retrying": job.retrying,
         "requests": job.requests,
+        "legacy_account_coupled": job.legacy_account_coupled,
         "updated_at": _iso(job.updated_at),
         "next_attempt_at": _iso(datetime.fromtimestamp(job.ready_at / 1000, timezone.utc))
             if job.state == "retry_wait" else None,
@@ -152,17 +154,31 @@ def ensure_panel_destination_can_change(db, panel_id):
         raise AppError("نشانی این پنل تا تعیین تکلیف مسدودی همکاران قابل تغییر نیست", 409)
 
 
-def completed_ban(db, partner_id, *, before=None):
+def completed_ban(db, partner_id, *, before=None, historical_only=False):
     query = select(PanelOperation.id).where(
         PanelOperation.partner_id == partner_id, PanelOperation.kind == "partner_ban",
         PanelOperation.status == "completed",
     )
     if before is not None:
         query = query.where(PanelOperation.id < before)
+    if historical_only:
+        query = query.outerjoin(PartnerBanJob).where(
+            (PartnerBanJob.operation_id.is_(None)) | PartnerBanJob.legacy.is_(True),
+        )
     operation_id = db.scalar(query.order_by(PanelOperation.id.desc()).limit(1))
     if operation_id is not None and _legacy_direction(_legacy_view(db, operation_id)) is True:
         return operation_id
     return None
+
+
+def set_account_ban(db, partner_id, banned):
+    from app.services.subscriptions import lock_partner_row
+
+    partner = lock_partner_row(db, partner_id, allow_banned=True)
+    if partner.banned != banned:
+        partner.banned, partner.updated_at = banned, utcnow()
+        db.commit()
+    return {"id": partner_id, "banned": banned}
 
 
 def accept(db, *, partner_id, banned, actor):
@@ -185,12 +201,7 @@ def accept(db, *, partner_id, banned, actor):
     ).limit(1)) is not None:
         raise AppError("ابتدا عملیات ناتمام همکار را تعیین تکلیف کنید", 409)
 
-    latest = db.scalar(select(PartnerBanJob).where(PartnerBanJob.partner_id == partner_id)
-                       .order_by(PartnerBanJob.operation_id.desc()).limit(1))
-    if latest and latest.state == "completed" and latest.banned == banned and partner.banned == banned:
-        return _accepted(partner, latest)
-
-    source_ban_id = None if banned else completed_ban(db, partner_id)
+    source_ban_id = None if banned else completed_ban(db, partner_id, historical_only=True)
     _lock_panel_identities(db, partner_id)
     boundary = db.scalar(select(func.max(Subscription.id)).where(Subscription.partner_id == partner_id)) or 0
     op = PanelOperation(
@@ -201,12 +212,10 @@ def accept(db, *, partner_id, banned, actor):
     db.flush()
     job = PartnerBanJob(
         operation_id=op.id, partner_id=partner_id, banned=banned, actor_id=actor.id, boundary=boundary,
-        source_ban_id=source_ban_id,
+        source_ban_id=source_ban_id, legacy_account_coupled=False,
         state="discovering",
     )
     db.add(job)
-    partner.banned = True
-    partner.updated_at = utcnow()
     db.commit()
     return _accepted(partner, job)
 

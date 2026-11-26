@@ -12,8 +12,8 @@ mkdir -p "$out"
 chmod 700 "$out"
 if [[ "${PP_RENDER_ONLY:-0}" != 1 ]]; then
   pp_prepare_runtime
-  touch "$PP_ROOT/logs/api.log" "$PP_ROOT/logs/web.log" "$PP_ROOT/logs/partner-ban.log" "$PP_ROOT/logs/presence.log"
-  chmod 600 "$PP_ROOT/logs/api.log" "$PP_ROOT/logs/web.log" "$PP_ROOT/logs/partner-ban.log" "$PP_ROOT/logs/presence.log"
+  touch "$PP_ROOT/logs/api.log" "$PP_ROOT/logs/web.log" "$PP_ROOT/logs/partner-ban.log"
+  chmod 600 "$PP_ROOT/logs/api.log" "$PP_ROOT/logs/web.log" "$PP_ROOT/logs/partner-ban.log"
 fi
 PP_ROOT="$PP_ROOT" SERVICE_USER="$service_user" OUT="$out" python3 - <<'PY'
 import os
@@ -24,7 +24,6 @@ repl = {"@ROOT@": str(root), "@SERVICE_USER@": os.environ["SERVICE_USER"]}
 for name in (
     "systemd/partnerconsole-api.service",
     "systemd/partnerconsole-partner-ban.service",
-    "systemd/partnerconsole-presence.service",
     "systemd/partnerconsole-web.service",
     "nginx/partnerconsole.conf",
 ):

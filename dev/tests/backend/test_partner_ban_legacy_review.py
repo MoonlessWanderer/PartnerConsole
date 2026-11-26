@@ -100,7 +100,7 @@ def run_upgrade_review_case(old_checkout, url, method, tmp_path, monkeypatch):
                 return response.json()
 
             def request(direction):
-                response = http.post(base + "/" + direction, json={"mode": "background"})
+                response = http.post(base + "/subscription-" + direction, json={"mode": "background"})
                 assert response.status_code == 202, response.text
                 return response.json()["job_id"]
 
@@ -198,7 +198,9 @@ def run_upgrade_review_case(old_checkout, url, method, tmp_path, monkeypatch):
                 decision(job_id, ids[1], "keep")
                 decision(job_id, ids[2], "unban")
             final = view()
-            assert final["job"]["id"] == job_id and final["job"]["state"] == "completed" and not final["banned"]
+            assert final["job"]["id"] == job_id and final["job"]["state"] == "completed" and final["banned"]
+            assert not http.put(base + "/account-access/unban").json()["banned"]
+            assert view()["job"]["id"] == job_id
             expected_closed = [1, 1, 1, 1] if method == "panel_refreshed" else [0, 1, 0, 1]
             assert [row["banned"] for row in sim.users.values()] == expected_closed
             expected_writes = {"completed": [1, 3], "pending_ban": [3, 1], "pending_unban": [3], "panel_refreshed": []}

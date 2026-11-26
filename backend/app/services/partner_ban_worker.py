@@ -151,13 +151,16 @@ def _target(job, sub, *, state="pending"):
 
 
 def _owned_source(db, job, target):
-    if job.source_ban_id is None:
-        return None
-    source = db.get(PartnerBanTarget, (job.source_ban_id, target.subscription_id))
-    if not source or not source.attributed or not source.acknowledged:
-        return None
-    fields = ("panel_id", "user_id", "email", "origin_key", "destination")
-    return source if all(getattr(source, name) == getattr(target, name) for name in fields) else None
+    source = db.scalar(select(PartnerBanTarget).join(PartnerBanJob).where(
+        PartnerBanJob.partner_id == job.partner_id, PartnerBanJob.banned.is_(True),
+        PartnerBanJob.state == "completed", PartnerBanJob.operation_id < job.operation_id,
+        PartnerBanTarget.subscription_id == target.subscription_id,
+        PartnerBanTarget.attributed.is_(True), PartnerBanTarget.acknowledged.is_(True),
+        PartnerBanTarget.panel_id == target.panel_id, PartnerBanTarget.user_id == target.user_id,
+        PartnerBanTarget.email == target.email, PartnerBanTarget.origin_key == target.origin_key,
+        PartnerBanTarget.destination == target.destination,
+    ).order_by(PartnerBanTarget.operation_id.desc()).limit(1))
+    return source if source and source.email == target.email else None
 
 
 def _discover(db, job):
@@ -394,14 +397,15 @@ class PartnerBanWorker:
 
     def _historical_evidence(self, db, job, target, panel):
         """Return the account age bound and whether the historical destination is known."""
-        if job.source_ban_id is None:
-            # An already accepted unban may predate the completed-journal lookup.
-            job.source_ban_id = batches.completed_ban(db, job.partner_id, before=job.operation_id)
         operation_id = job.source_ban_id
+        source_job = db.get(PartnerBanJob, operation_id) if operation_id is not None else None
+        if operation_id is None or (source_job is not None and not source_job.legacy):
+            # An in-flight job can retain a newer source ID from the old selection rule.
+            operation_id = batches.completed_ban(db, job.partner_id, before=job.operation_id, historical_only=True)
+            source_job = db.get(PartnerBanJob, operation_id) if operation_id is not None else None
         if operation_id is None:
             return None, False
         if self.legacy_source is None or self.legacy_source[0] != operation_id:
-            source_job = db.get(PartnerBanJob, operation_id)
             self.legacy_source = (operation_id, None, {})
             if source_job is None or source_job.legacy:
                 old = db.get(PanelOperation, operation_id)
@@ -629,14 +633,12 @@ class PartnerBanWorker:
                     partner_id = job.partner_id
                     # Preserve the owner → operation lock ordering of API mutations.
                     db.rollback()
-                    partner = lock_partner_row(db, partner_id, allow_banned=True)
+                    lock_partner_row(db, partner_id, allow_banned=True)
                     op, job = _locked(db, operation_id, token)
                     if job.attention:
                         job.state = op.status = "attention"
                         op.last_error = job.last_error
                     else:
-                        partner.banned = job.banned
-                        partner.updated_at = utcnow()
                         job.state = op.status = "completed"
                         job.last_error = op.last_error = None
                         logger.info("partner ban job=%s direction=%s total=%s applied=%s unchanged=%s requests=%s",

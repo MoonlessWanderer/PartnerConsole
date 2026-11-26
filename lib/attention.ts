@@ -69,7 +69,7 @@ export const KIND_LABEL: Record<string, string> = {
   decrease: "کاهش",
   delete: "حذف اشتراک",
   reset_traffic: "ریست ترافیک",
-  partner_ban: "مسدودی همکار",
+  partner_ban: "مسدودی گروهی اشتراک‌ها",
 };
 
 export const OPERATION_STATUS_LABEL: Record<OperationStatus, string> = {

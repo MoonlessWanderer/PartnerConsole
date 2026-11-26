@@ -7,6 +7,7 @@ from partner_ban_fixtures import drive_partner_ban, set_partner_ban, worker_cloc
 from app.core.errors import AppError, V2BoardError
 from app.integrations.v2board import V2BoardClient
 from app.models import Subscription, PanelOperation, PartnerProductCredit
+from app.services.partner_ban import set_account_ban
 from app.services.money_sync import _read_remote, reconcile_pending
 from app.services.subscriptions import Actor, delete_subscription, increase_subscription, set_subscription_ban, reset_link, update_note
 from test_billing import gateway, NOW
@@ -100,7 +101,7 @@ def test_authenticated_unban_cannot_bypass_completed_admin_ban(security_api, mon
         if not triggered:
             triggered = True
             with sessions() as admin_db:
-                set_partner_ban(admin_db, partner_id=ids['partner'], banned=True, actor=Actor('admin', 1), gateway_factory=lambda panel: Gateway())
+                set_account_ban(admin_db, ids['partner'], True)
         return original(db, sub_id, partner_id)
     monkeypatch.setattr(routes, 'get_subscription', interleaved)
     monkeypatch.setattr(routes, 'client_for_panel', lambda panel: Gateway())

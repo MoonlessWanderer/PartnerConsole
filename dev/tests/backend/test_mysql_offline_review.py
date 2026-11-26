@@ -98,7 +98,9 @@ def test_mysql_full_downgrade_compiles_with_matching_index_names(monkeypatch):
 
 def test_mysql_offline_downgrade_requires_job_history_verification(monkeypatch):
     with pytest.raises(RuntimeError, match="Offline downgrade cannot verify"):
-        mysql_script(monkeypatch, 'head:0009_account_notices', downgrade=True)
+        mysql_script(monkeypatch, '0012_presence_cache:0009_account_notices', downgrade=True)
+    with pytest.raises(RuntimeError, match="Older workers"):
+        mysql_script(monkeypatch, 'head:0012_presence_cache', downgrade=True)
 
 
 def test_mysql_revision_four_to_head_only_adds_security_state(monkeypatch):

@@ -16,21 +16,6 @@ from app.services.billing import bytes_to_gb, dec_str
 from app.services.product_policy import PERMISSIONS, permission_value
 
 
-def unsupported_presence() -> dict:
-    """No approved panel adapter currently provides verified subscription presence."""
-    return {
-        "status": "unsupported",
-        "source": None,
-        "source_observed_at": None,
-        "collected_at": None,
-        "coverage": "unavailable",
-    }
-
-
-def unsupported_online_page() -> dict:
-    return {"items": [], "total": None, "presence": unsupported_presence()}
-
-
 def subscription_status(sub: Subscription, now_ts: int) -> str:
     if sub.banned and sub.blocked_by_partner_ban:
         return "banned_partner"
@@ -62,7 +47,6 @@ def present_subscription(sub: Subscription, now: datetime | None = None) -> dict
         "banned": bool(sub.banned),
         "blocked_by_partner_ban": bool(sub.blocked_by_partner_ban),
         "status": subscription_status(sub, now_ts),
-        "presence": unsupported_presence(),
         "created_jalali": format_datetime_jalali(sub.created_at),
     }
 

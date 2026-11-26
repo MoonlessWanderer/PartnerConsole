@@ -9,7 +9,6 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { JalaliDateField, useCalendarDisclosure } from "@/components/JalaliDateField";
 import { Facts, PageHead } from "@/components/Design";
-import { ConnectionTime, presenceLabel, useDetailPresence, usePresenceExpired } from "@/components/SubscriptionPresence";
 import { Icon, IconTile, type IconName } from "@/components/Icons";
 import { FluidTabs, usePreferences } from "@/components/Preferences";
 import { QuoteBox } from "@/components/QuoteBox";
@@ -52,8 +51,6 @@ export default function SubscriptionDetailPage() {
   const [followUp,setFollowUp] = useState("");
   const [copied,setCopied] = useState("");
   const [row, setRow] = useState<SubscriptionRow | null>(null);
-  const presence = useDetailPresence(`/partner/subscriptions/${params.id}`,row?.presence);
-  const presenceExpired = usePresenceExpired(presence);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [mode, setMode] = useState<Mode>(null);
@@ -313,8 +310,7 @@ export default function SubscriptionDetailPage() {
       </div>
       <section className="pc-card">
         <h2 className="pc-section-title">مشخصات اشتراک</h2>
-        <Facts rows={[["محصول",row.product_name||"—"],["سقف حجم",formatGb(cap)],["تاریخ انقضا",<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>],
-          ["وضعیت اتصال",<>{presenceLabel(presence,presenceExpired)} <ConnectionTime presence={presence}/></>]]}/>
+        <Facts rows={[["محصول",row.product_name||"—"],["سقف حجم",formatGb(cap)],["تاریخ انقضا",<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>]]}/>
       </section>
       {action("مصرف و لینک","link",()=>setTab("usage"),"مشاهدهٔ مصرف و کپی لینک")}
       <ActivityTimeline scope="partner" subscriptionId={row.id}/>
@@ -348,7 +344,7 @@ export default function SubscriptionDetailPage() {
       <section className="pc-card">
         <h2 className="pc-section-title">دسترسی و حذف</h2>
         {action(row.banned?"رفع مسدودی اشتراک":"مسدود کردن اشتراک","ban",()=>selectMode("ban"),
-          row.blocked_by_partner_ban?"این اشتراک به‌خاطر مسدودی همکار بسته شده است.":undefined,!row.banned,row.blocked_by_partner_ban||(row.banned?policy?.allow_unban===false:policy?.allow_ban===false))}
+          row.blocked_by_partner_ban?"این اشتراک در عملیات گروهی مسدود شده است.":undefined,!row.banned,row.blocked_by_partner_ban||(row.banned?policy?.allow_unban===false:policy?.allow_ban===false))}
         {action("حذف اشتراک","trash",()=>selectMode("delete"),undefined,true,policy?.allow_delete===false)}
       </section>
     </>}

@@ -137,7 +137,7 @@ def test_batch_failure_preserves_finished_targets_and_reconciles_same_job(setup,
     with sessions() as db:
         op = db.scalar(select(PanelOperation).where(PanelOperation.kind == "partner_ban"))
         assert op.status == "pending"
-        assert db.get(Partner, pid).banned
+        assert not db.get(Partner, pid).banned
         assert db.get(Subscription, ids[0]).blocked_by_partner_ban
         assert not db.get(Subscription, ids[1]).blocked_by_partner_ban
         assert "targets" not in json.loads(op.payload)
@@ -164,7 +164,7 @@ def test_batch_failure_preserves_finished_targets_and_reconciles_same_job(setup,
         assert calls.count(1) == 1  # completed targets are not replayed
 
 
-def test_unban_failure_keeps_login_disabled_and_manual_ban(setup, monkeypatch):
+def test_unban_failure_preserves_access_and_manual_ban(setup, monkeypatch):
     sessions, sim, pid, ids, balance, path = setup
     with sessions() as db:
         sub = db.get(Subscription, ids[1])
@@ -176,7 +176,7 @@ def test_unban_failure_keeps_login_disabled_and_manual_ban(setup, monkeypatch):
         sim.fail_update = True
         advance = worker_clock(monkeypatch)
         set_partner_ban(db, partner_id=pid, banned=False, actor=Actor("admin", 1), gateway_factory=factory)
-        assert db.get(Partner, pid).banned
+        assert not db.get(Partner, pid).banned
         assert db.get(Subscription, ids[0]).blocked_by_partner_ban
         sim.fail_update = False
         advance(120)

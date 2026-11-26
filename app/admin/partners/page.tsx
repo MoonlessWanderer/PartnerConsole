@@ -184,18 +184,49 @@ type BanJob = {
   issues?: BanIssue[];
 };
 type BanStatus = { banned: boolean; job: BanJob | null };
-const banAction = {ban:"مسدود کردن حساب",unban:"رفع مسدودی حساب"};
+const banAction = {ban:"مسدود کردن اشتراک‌ها",unban:"رفع مسدودی اشتراک‌ها"};
 const banWarning = {
-  ban:"پس از ثبت، دسترسی همکار بسته می‌شود. اشتراک‌ها به‌تدریج در پس‌زمینه مسدود می‌شوند.",
-  unban:"اشتراک‌های مسدودشده در همین فرایند بررسی می‌شوند. موارد مبهم به تصمیم مدیر نیاز دارند. ورود پس از تکمیل عملیات باز می‌شود.",
+  ban:"اشتراک‌های این همکار به‌تدریج در V2Board مسدود می‌شوند. دسترسی حساب مستقل است.",
+  unban:"اشتراک‌های مسدودشده در عملیات گروهی بررسی می‌شوند. مسدودی مستقل نیازمند اقدام جداگانه است.",
 };
 const banPhase: Record<BanJob["state"], string> = {
   discovering:"در حال شمارش اشتراک‌ها", running:"در حال پردازش اشتراک‌ها",
   retry_wait:"در انتظار تلاش مجدد", attention:"نیازمند بررسی", completed:"عملیات تکمیل شد",
 };
 
-function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
-  base:string; operationId:string; disabled:boolean; token:string|null; onAccountState:(banned:boolean)=>void;
+function AccountAccessControl({base,banned,disabled,token,onChange}:{
+  base:string; banned:boolean; disabled:boolean; token:string|null; onChange:(banned:boolean)=>void;
+}) {
+  const [confirm,setConfirm]=useState(false);
+  const [saving,setSaving]=useState(false);
+  const [error,setError]=useState("");
+  const lock=useRef(false);
+  const title=banned?"رفع مسدودی حساب":"مسدود کردن حساب";
+  async function save(){
+    if(disabled||lock.current)return;
+    lock.current=true;setSaving(true);setError("");
+    try {
+      const result=await api<{banned:boolean}>(`${base}/account-access/${banned?"unban":"ban"}`,{method:"PUT",reviewSession:token});
+      onChange(result.banned);setConfirm(false);
+    } catch(err){setError(err instanceof Error?err.message:"تغییر دسترسی ثبت نشد.");}
+    finally {lock.current=false;setSaving(false);}
+  }
+  return <div className="space-y-2">
+    <h3 className="font-bold text-sm">دسترسی حساب</h3>
+    <Button tone={banned?"ghost":"danger"} disabled={disabled||saving}
+      onClick={()=>{setError("");setConfirm(true);}}>{title}</Button>
+    {confirm&&<Modal title={title} error={error} onClose={()=>{if(!saving)setConfirm(false);}}>
+      <p>این فرمان فقط دسترسی همکار به PartnerConsole را تغییر می‌دهد.</p>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Button tone={banned?"primary":"danger"} disabled={disabled||saving} onClick={()=>void save()}>{saving?"در حال ثبت…":"تأیید"}</Button>
+        <Button tone="ghost" disabled={saving} onClick={()=>setConfirm(false)}>انصراف</Button>
+      </div>
+    </Modal>}
+  </div>;
+}
+
+function PartnerBanControl({base,operationId,disabled,token}:{
+  base:string; operationId:string; disabled:boolean; token:string|null;
 }) {
   const [status,setStatus]=useState<BanStatus>();
   const [readError,setReadError]=useState("");
@@ -212,8 +243,6 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
   const unknownWrite=useRef<{direction:BanDirection; previousId?:number; retryId?:number}|null>(null);
   const endpoint=base+"/ban-job";
   const statusPath=operationId?`${endpoint}?operation_id=${operationId}`:endpoint;
-  const install=useRef(onAccountState);
-  useEffect(()=>{install.current=onAccountState;},[onAccountState]);
 
   useEffect(()=>{
     let disposed=false;
@@ -229,7 +258,7 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
       try {
         const current=await api<BanStatus>(statusPath,{reviewSession:token});
         if(disposed||revision.current!==started)return;
-        setStatus(current);install.current(current.banned);setReadError("");setUncertain(false);
+        setStatus(current);setReadError("");setUncertain(false);
         const unknown=unknownWrite.current;
         if(unknown&&current.job?.direction===unknown.direction&&
           (unknown.retryId===undefined?current.job.id!==unknown.previousId:current.job.id===unknown.retryId&&current.job.state!=="attention")){
@@ -260,10 +289,10 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
     writeLock.current=true;revision.current++;setSaving(true);setWriteError("");
     try {
       const path=decision?`${endpoint}/${decision.jobId}/targets/${decision.subscriptionId}/resolve`
-        :jobId===undefined?`${base}/${direction}`:`${endpoint}/${jobId}/retry`;
+        :jobId===undefined?`${base}/subscription-${direction}`:`${endpoint}/${jobId}/retry`;
       const body=decision?{review_ref:decision.evidence.ref,action:decision.action,note:decisionNote.trim()}:{mode:"background"};
       const result=await api<BanStatus&{job_id:number}>(path,{method:"POST",body,reviewSession:token});
-      setStatus(result);install.current(result.banned);setAccepted(result.job_id);setConfirmed(null);setReviewing(null);setReadError("");
+      setStatus(result);setAccepted(result.job_id);setConfirmed(null);setReviewing(null);setReadError("");
     } catch(err){
       const message=err instanceof Error?err.message:"ثبت عملیات ناموفق بود.";
       setWriteError(message);
@@ -277,20 +306,18 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
   }
 
   const job=status?.job;
-  const direction=status?.banned?"unban":"ban";
   const active=job&&job.state!=="completed";
   const done=job?job.applied+job.unchanged+(job.preserved??0):0;
   const reviewCurrent=Boolean(reviewing&&job?.id===reviewing.jobId&&job.state==="attention"&&
     job.issues?.some(issue=>issue.subscription_id===reviewing.subscriptionId&&issue.review?.ref===reviewing.evidence.ref));
   const totalLabel=job?.state==="discovering"?"در حال شمارش":"نامشخص";
   return <div className="space-y-2">
-    <h3 className="font-bold text-sm">مسدودی حساب</h3>
-    {job&&<div id={`partner-ban-${job.id}`} className="space-y-2" aria-label="پیشرفت مسدودی حساب">
+    <h3 className="font-bold text-sm">مسدودی اشتراک‌ها</h3>
+    {job&&<div id={`partner-ban-${job.id}`} className="space-y-2" aria-label="پیشرفت مسدودی اشتراک‌ها">
       <div role="status" className="flex flex-wrap items-center gap-2">
         <Badge tone={job.state==="completed"?"ok":"warn"}>{banPhase[job.state]}</Badge>
         <span>{job.direction?banAction[job.direction]:"عملیات قدیمی"} · شمارهٔ {formatInt(job.id)}</span>
       </div>
-      {active&&<p className="pc-quiet">{job.direction==="ban"?"دسترسی همکار مسدود است. رفع مسدودی پس از تعیین تکلیف همین عملیات ممکن می‌شود.":job.direction==="unban"?"دسترسی همکار تا تکمیل رفع مسدودی بسته می‌ماند.":"جهت عملیات قدیمی نیازمند بررسی است."}</p>}
       {job.total!==null&&job.total>0&&<progress className="w-full" aria-label="پیشرفت پردازش اشتراک‌ها" value={done} max={job.total}/>}
       <Facts rows={[
         ["تمام‌شده / کل",`${formatInt(done)} / ${job.total===null?totalLabel:formatInt(job.total)}`],
@@ -321,11 +348,14 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
     {!status&&!readError&&<p className="pc-quiet">در حال دریافت وضعیت عملیات…</p>}
     {readError&&<><Banner tone="warn">{status?"آخرین وضعیت ثبت‌شده نمایش داده می‌شود. ":""}{readError}</Banner><Button tone="ghost" onClick={()=>setRefresh(value=>value+1)}>دریافت دوبارهٔ وضعیت</Button></>}
     {writeError&&!confirmed&&!reviewing&&<Banner>{writeError}</Banner>}
-    {operationId?<ActionLink href={`${base}/access`} secondary>وضعیت جاری حساب</ActionLink>:status&&!active&&<><p className="pc-quiet">{banWarning[direction]}</p><Button tone={status.banned?"ghost":"danger"} disabled={disabled||saving||uncertain||Boolean(readError)} onClick={()=>{setWriteError("");setConfirmed(direction);}}>{banAction[direction]}</Button></>}
+    {operationId?<ActionLink href={`${base}/access`} secondary>وضعیت جاری اشتراک‌ها</ActionLink>:status&&!active&&<div className="flex flex-wrap gap-2">
+      {(["ban","unban"] as const).map(action=><Button key={action} tone={action==="ban"?"danger":"ghost"}
+        disabled={disabled||saving||uncertain||Boolean(readError)} onClick={()=>{setWriteError("");setConfirmed(action);}}>{banAction[action]}</Button>)}
+    </div>}
     {confirmed&&<Modal title={banAction[confirmed]} error={writeError} onClose={()=>{if(!saving)setConfirmed(null);}}>
       <Banner tone="warn">{banWarning[confirmed]}</Banner>
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button tone={confirmed==="ban"?"danger":"primary"} disabled={disabled||saving||Boolean(active)||Boolean(readError)||direction!==confirmed} onClick={()=>void submit(confirmed)}>{saving?"در حال ثبت…":"تأیید"}</Button>
+        <Button tone={confirmed==="ban"?"danger":"primary"} disabled={disabled||saving||Boolean(active)||Boolean(readError)} onClick={()=>void submit(confirmed)}>{saving?"در حال ثبت…":"تأیید"}</Button>
         <Button tone="ghost" disabled={saving} onClick={()=>setConfirmed(null)}>انصراف</Button>
       </div>
     </Modal>}
@@ -461,8 +491,11 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
         <section className="pc-card space-y-4">
           <h2 className="pc-section-title">اطلاعات حساب</h2>
           <Facts rows={[["تاریخ عضویت",formatDate(selected.created_jalali)],["وضعیت فروش",selected.sales_suspended?"متوقف":"فعال"],["وضعیت حساب",selected.banned?"مسدود":"فعال"]]}/>
-          {tab==="profile"&&<PartnerBanControl key={operationId} base={base} operationId={operationId} disabled={blocked||confirm} token={reviewSession.current}
-            onAccountState={banned=>setSelected(previous=>previous.banned===banned?previous:{...previous,banned})}/>}
+          {tab==="profile"&&<>
+            <AccountAccessControl key={base} base={base} banned={selected.banned} disabled={blocked||confirm} token={reviewSession.current}
+              onChange={banned=>setSelected(previous=>previous.id===selected.id?{...previous,banned}:previous)}/>
+            <PartnerBanControl key={operationId} base={base} operationId={operationId} disabled={blocked||confirm} token={reviewSession.current}/>
+          </>}
         </section>
       </div>
     </div>

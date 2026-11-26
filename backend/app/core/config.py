@@ -27,8 +27,6 @@ class Settings(BaseSettings):
     panel_private_origins: str = ""
     api_rate_limit_per_minute: int = 120
     partner_ban_panel_requests_per_minute: int = 60
-    presence_snapshot_file: str = ""
-    presence_bindings_file: str = ""
 
     def validate_security(self) -> None:
         """Fail before migrations/bootstrap when a public example key is used."""

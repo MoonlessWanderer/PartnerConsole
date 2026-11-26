@@ -289,8 +289,7 @@ with tarfile.open(archive, "r:gz") as package:
                 "scripts/domain.sh", "scripts/render-host-templates.sh", "deploy/requirements.lock.txt",
                 "config/api.env.example", "config/web.env.example",
                 "deploy/nginx/partnerconsole.conf", "deploy/systemd/partnerconsole-api.service",
-                "deploy/systemd/partnerconsole-partner-ban.service", "deploy/systemd/partnerconsole-presence.service",
-                "scripts/run-partner-ban-worker.sh",
+                "deploy/systemd/partnerconsole-partner-ban.service", "scripts/run-partner-ban-worker.sh",
                 "deploy/systemd/partnerconsole-web.service"}
     if not required.issubset(members):
         sys.exit("The release archive is missing required files.")
@@ -1382,7 +1381,7 @@ app_running() (
   pp_service_state api 8741 "$uid" || api_state=$?
   pp_service_state web 3741 "$uid" || web_state=$?
   [[ "$api_state" -lt 2 && "$web_state" -lt 2 ]] || return 2
-  [[ "$api_state" == 0 || "$web_state" == 0 ]] || pp_leader_matches partner-ban "$uid" || pp_leader_matches presence "$uid"
+  [[ "$api_state" == 0 || "$web_state" == 0 ]] || pp_leader_matches partner-ban "$uid"
 )
 
 start_app() {
@@ -1411,7 +1410,7 @@ status_app() {
 }
 logs_app() {
   local service
-  for service in api web partner-ban presence; do
+  for service in api web partner-ban; do
     if [[ -f "$APP_ROOT/logs/$service.log" ]]; then
       tail -n 40 "$APP_ROOT/logs/$service.log"
     else

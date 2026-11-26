@@ -220,7 +220,7 @@ export default function AdminOperations() {
     {!current ? !error&&<Skeleton label="در حال بارگیری عملیات…"/> : current.kind==="partner_ban" ? (
       <section className="pc-card space-y-2">
         <Badge tone={statusTone(current.status)}>{OPERATION_STATUS_LABEL[current.status]}</Badge>
-        <ActionLink href={`/admin/partners/${current.partner_id}/access?operation_id=${current.id}`}>وضعیت مسدودی حساب همکار</ActionLink>
+        <ActionLink href={`/admin/partners/${current.partner_id}/access?operation_id=${current.id}`}>وضعیت مسدودی گروهی اشتراک‌ها</ActionLink>
       </section>
     ) : confirmation ? (
       <section className="pc-card pc-form-card mx-auto max-w-2xl">

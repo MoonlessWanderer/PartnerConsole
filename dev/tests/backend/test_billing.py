@@ -655,7 +655,7 @@ def test_partner_ban_only_reopens_flagged_subscriptions(db, sim):
     db.refresh(first)
     db.refresh(second)
     db.refresh(partner)
-    assert partner.banned is True
+    assert partner.banned is False
     assert first.banned is True and first.blocked_by_partner_ban is True
     assert second.banned is True and second.blocked_by_partner_ban is False
     assert sim.users[first.v2_user_id]["banned"] == 1

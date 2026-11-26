@@ -53,6 +53,7 @@ backend/alembic/versions/0009_account_notices.py
 backend/alembic/versions/0010_partner_ban_jobs.py
 backend/alembic/versions/0011_partner_ban_review.py
 backend/alembic/versions/0012_presence_cache.py
+backend/alembic/versions/0013_split_blocking.py
 backend/app/__init__.py
 backend/app/api/__init__.py
 backend/app/api/account.py
@@ -81,9 +82,7 @@ backend/app/models/auth_state.py
 backend/app/models/entities.py
 backend/app/models/notification_state.py
 backend/app/models/partner_ban.py
-backend/app/models/presence.py
 backend/app/partner_ban_worker.py
-backend/app/presence_worker.py
 backend/app/reset_admin_password.py
 backend/app/schemas/__init__.py
 backend/app/schemas/dto.py
@@ -96,7 +95,6 @@ backend/app/services/panels.py
 backend/app/services/partner_ban.py
 backend/app/services/partner_ban_worker.py
 backend/app/services/partner_directory.py
-backend/app/services/presence.py
 backend/app/services/present.py
 backend/app/services/product_edit.py
 backend/app/services/product_policy.py
@@ -125,7 +123,6 @@ components/ReportFilters.tsx
 components/ReportsPage.tsx
 components/Shell.tsx
 components/SubscriptionFilters.tsx
-components/SubscriptionPresence.tsx
 components/SubscriptionPurchase.module.css
 components/UsageMeter.tsx
 components/ui.tsx
@@ -135,7 +132,6 @@ deploy/nginx/partnerconsole.conf
 deploy/requirements.lock.txt
 deploy/systemd/partnerconsole-api.service
 deploy/systemd/partnerconsole-partner-ban.service
-deploy/systemd/partnerconsole-presence.service
 deploy/systemd/partnerconsole-web.service
 install.sh
 lib/adminEntry.ts

@@ -44,14 +44,14 @@ from app.services.panels import (
     plan_warnings,
 )
 from app.services.billing import dec_str
-from app.services import partner_ban as partner_batches, presence as connections
+from app.services import partner_ban as partner_batches
 from app.services.partner_directory import PartnerStatus, partner_filters
 from app.services.reporting import wallet_identity
 from app.services.present import present_ledger, present_panel, present_preset, present_product, present_subscription
 from app.services.product_edit import conflict, nonblank, update_product_fields
 from app.services.product_policy import (EffectivePolicy, LIMIT_FIELDS, lock_product, relation_view, resolve_policy,
                                          row_lock, validate_limits)
-from app.services.present import present_live, unsupported_online_page
+from app.services.present import present_live
 from app.services.subscriptions import (
     Actor,
     admin_adjust,
@@ -101,7 +101,6 @@ def dashboard(db: Session = Depends(get_db), _: AdminUser = Depends(current_admi
         "products": db.scalar(select(func.count()).select_from(Product)) or 0,
         "partners": db.scalar(select(func.count()).select_from(Partner)) or 0,
         "subscriptions": total,
-        "presence": connections.summary(db, None, total),
         "banned_partners": db.scalar(select(func.count()).select_from(Partner).where(Partner.banned.is_(True))) or 0,
     }
 
@@ -598,13 +597,26 @@ def _ban_request(response, body, db, admin, partner_id, banned):
     return result
 
 
-@router.post("/partners/{partner_id}/ban", status_code=202)
+@router.put("/partners/{partner_id}/account-access/{action}")
+def account_access(partner_id: int, action: Literal["ban", "unban"],
+                   db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+    return partner_batches.set_account_ban(db, partner_id, action == "ban")
+
+
+@router.post("/partners/{partner_id}/ban")
+@router.post("/partners/{partner_id}/unban")
+def obsolete_combined_ban(partner_id: int, _: AdminUser = Depends(current_admin)):
+    # Cached clients were written for a combined mutation.
+    raise AppError(partner_batches.MODE_REQUIRED, 409)
+
+
+@router.post("/partners/{partner_id}/subscription-ban", status_code=202)
 def ban_partner(partner_id: int, response: Response, body: PartnerBanIn | None = None,
                 db: Session = Depends(get_db), admin: AdminUser = Depends(current_admin)):
     return _ban_request(response, body, db, admin, partner_id, True)
 
 
-@router.post("/partners/{partner_id}/unban", status_code=202)
+@router.post("/partners/{partner_id}/subscription-unban", status_code=202)
 def unban_partner(partner_id: int, response: Response, body: PartnerBanIn | None = None,
                   db: Session = Depends(get_db), admin: AdminUser = Depends(current_admin)):
     return _ban_request(response, body, db, admin, partner_id, False)
@@ -640,6 +652,7 @@ def resolve_ban_target(partner_id: int, operation_id: int, subscription_id: int,
 
 @router.get("/subscriptions")
 def list_subscriptions(
+    request: Request,
     db: Session = Depends(get_db),
     _: AdminUser = Depends(current_admin),
     q: str | None = None,
@@ -647,18 +660,22 @@ def list_subscriptions(
     product_id: int | None = None,
     panel_id: int | None = None,
     status: str | None = None,
-    presence: Literal["online"] | None = None,
     expiry_from: str | None = None,
     expiry_to: str | None = None,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
-    if presence == "online" and connections.configured_paths() is None:
-        return unsupported_online_page()
+    if "presence" in request.query_params:
+        raise AppError("فیلتر آنلاین حذف شده است. صفحه را تازه‌سازی کنید.", 410)
     from app.services.subscription_filters import predicates
     filters = predicates(partner_id=partner_id, product_id=product_id, panel_id=panel_id, q=q,
                          status=status, expiry_from=expiry_from, expiry_to=expiry_to)
-    return connections.subscription_page(db, filters, limit, offset, online_only=presence == "online")
+    query = select(Subscription).where(*filters).options(
+        joinedload(Subscription.partner), joinedload(Subscription.product).joinedload(Product.panel),
+    )
+    total = db.scalar(select(func.count()).select_from(Subscription).where(*filters)) or 0
+    rows = db.scalars(query.order_by(Subscription.id.desc()).limit(limit).offset(offset)).unique().all()
+    return {"items": [present_subscription(row) for row in rows], "total": total}
 
 
 @router.get("/subscriptions/{sub_id}")
@@ -670,13 +687,7 @@ def subscription_detail(sub_id: int, db: Session = Depends(get_db), _: AdminUser
     except AppError as exc:
         data = present_subscription(sub)
         data.update(used_gb=None, upload_gb=None, download_gb=None, subscribe_url=None, live_error=public_error(exc))
-    data["presence"] = connections.for_subscription(db, sub)
     return data
-
-
-@router.get("/subscriptions/{sub_id}/presence")
-def subscription_presence(sub_id: int, db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
-    return connections.for_subscription(db, get_subscription(db, sub_id))
 
 
 @router.post("/subscriptions/{sub_id}/ban")

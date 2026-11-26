@@ -1,6 +1,5 @@
 from contextlib import nullcontext
 
-from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
@@ -17,13 +16,12 @@ from app.core.security import (
 )
 from app.models import Partner, PartnerProductCredit, PartnerProductPolicy, Product, Subscription, WalletLedger
 from app.schemas.dto import ChangeSubIn, ConfirmationIn, CreateSubIn, LoginIn, NoteIn, QuoteIn
-from app.services import consent, presence as connections
+from app.services import consent
 from app.services.money_sync import drive_operation
 from app.services.billing import dec_str
 from app.services.panels import client_for_panel
 from app.services.present import (
     present_ledger, present_live, present_product, present_subscription,
-    unsupported_online_page,
 )
 from app.services.product_policy import EffectivePolicy
 from app.services.subscriptions import (
@@ -139,7 +137,6 @@ def dashboard(db: Session = Depends(get_db), partner: Partner = Depends(current_
         "username": partner.username,
         "balance_toman": int(partner.balance_toman),
         "subscription_count": count,
-        "presence": connections.summary(db, partner.id, count),
         "credits": _catalog(db, partner.id),
     }
 
@@ -150,31 +147,38 @@ def products(db: Session = Depends(get_db), partner: Partner = Depends(current_p
 
 
 def _list_subs(db: Session, partner_id: int, q: str | None, limit: int, offset: int,
-               product_id=None, panel_id=None, status=None, expiry_from=None, expiry_to=None, *, online_only=False):
+               product_id=None, panel_id=None, status=None, expiry_from=None, expiry_to=None):
     from app.services.subscription_filters import predicates
     filters = predicates(partner_id=partner_id, q=q, product_id=product_id, panel_id=panel_id,
                          status=status, expiry_from=expiry_from, expiry_to=expiry_to)
-    return connections.subscription_page(db, filters, limit, offset, online_only=online_only)
+    query = select(Subscription).where(*filters).options(
+        joinedload(Subscription.partner), joinedload(Subscription.product).joinedload(Product.panel),
+    )
+    total = db.scalar(select(func.count()).select_from(Subscription).where(*filters)) or 0
+    rows = db.execute(query.order_by(Subscription.id.desc()).limit(limit).offset(offset)).unique().scalars().all()
+    return {
+        "items": [present_subscription(row) for row in rows],
+        "total": total,
+    }
 
 
 @router.get("/subscriptions")
 def list_subscriptions(
+    request: Request,
     db: Session = Depends(get_db),
     partner: Partner = Depends(current_partner),
     q: str | None = None,
     product_id: int | None = None,
     panel_id: int | None = None,
     status: str | None = None,
-    presence: Literal["online"] | None = None,
     expiry_from: str | None = None,
     expiry_to: str | None = None,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
-    if presence == "online" and connections.configured_paths() is None:
-        return unsupported_online_page()
-    return _list_subs(db, partner.id, q, limit, offset, product_id, panel_id, status, expiry_from, expiry_to,
-                      online_only=presence == "online")
+    if "presence" in request.query_params:
+        raise AppError("فیلتر آنلاین حذف شده است. صفحه را تازه‌سازی کنید.", 410)
+    return _list_subs(db, partner.id, q, limit, offset, product_id, panel_id, status, expiry_from, expiry_to)
 
 
 def _session(request: Request) -> dict:
@@ -276,13 +280,7 @@ def detail(sub_id: int, db: Session = Depends(get_db), partner: Partner = Depend
             live_error=public_error(exc),
         )
     data["balance_toman"] = int(partner.balance_toman)
-    data["presence"] = connections.for_subscription(db, sub)
     return data
-
-
-@router.get("/subscriptions/{sub_id}/presence")
-def subscription_presence(sub_id: int, db: Session = Depends(get_db), partner: Partner = Depends(current_partner)):
-    return connections.for_subscription(db, get_subscription(db, sub_id, partner.id))
 
 
 @router.post("/subscriptions/{sub_id}/increase")

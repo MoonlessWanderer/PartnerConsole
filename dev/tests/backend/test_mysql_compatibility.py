@@ -166,7 +166,7 @@ def test_full_mysql_migration_chain_compiles_offline(monkeypatch):
     assert 'uq_panel_op_pending_create_mysql' in sql and 'CASE WHEN' in sql
     assert 'CREATE UNIQUE INDEX uq_panel_op_pending_create ON' not in sql
     assert 'DATETIME(6)' in sql and 'balance_toman BIGINT' in sql
-    assert sql.count('ENGINE=InnoDB') == len(Base.metadata.tables)
+    assert sql.count('ENGINE=InnoDB') == len(Base.metadata.tables) + 2
 
 
 def test_full_sqlite_chain_matches_metadata_and_preserves_decimal_and_persian(tmp_path, monkeypatch):
@@ -178,7 +178,9 @@ def test_full_sqlite_chain_matches_metadata_and_preserves_decimal_and_persian(tm
     command.upgrade(migration_config(), 'head')
     engine = make_engine(url)
     try:
-        assert set(inspect(engine).get_table_names()) == set(Base.metadata.tables) | {'alembic_version'}
+        assert set(inspect(engine).get_table_names()) == set(Base.metadata.tables) | {
+            'alembic_version', 'presence_cache', 'presence_observations',
+        }
         with sessionmaker(bind=engine)() as db:
             partner, product = seed(db, balance=3_000_000_000, credit_gb=Decimal("1.234567"))
             product.name = 'آزمایش فارسی\u200c 🙂'

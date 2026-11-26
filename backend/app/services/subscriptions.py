@@ -673,7 +673,7 @@ def set_subscription_ban(
     policy = resolve_policy(db, sub.product, sub.partner, lock=True)
     ensure_operation(policy, "ban" if banned else "unban", actor_type=actor.type)
     if not banned and sub.blocked_by_partner_ban and actor.type == "partner":
-        raise AppError("این مسدودی به‌خاطر مسدود بودن همکار است و فقط با رفع مسدودیت همکار باز می‌شود")
+        raise AppError("این اشتراک در عملیات گروهی مسدود شده است. مدیر می‌تواند آن را رفع مسدودی کند.")
     _ensure_panel(sub.product)
     _domain, plan_id = panel_identity(sub, sub.product)
     plan = gateway.get_plan(plan_id)
