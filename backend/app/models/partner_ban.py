@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, ForeignKey, Index, Integer, String
+from sqlalchemy import BigInteger, Boolean, ForeignKey, ForeignKeyConstraint, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -30,6 +30,7 @@ class PartnerBanJob(Base):
     total: Mapped[int] = mapped_column(Integer, default=0)
     applied: Mapped[int] = mapped_column(Integer, default=0)
     unchanged: Mapped[int] = mapped_column(Integer, default=0)
+    preserved: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     attention: Mapped[int] = mapped_column(Integer, default=0)
     retrying: Mapped[int] = mapped_column(Integer, default=0)
     requests: Mapped[int] = mapped_column(Integer, default=0)
@@ -62,8 +63,34 @@ class PartnerBanTarget(Base):
     sent: Mapped[bool] = mapped_column(Boolean, default=False)
     acknowledged: Mapped[bool] = mapped_column(Boolean, default=False)
     attributed: Mapped[bool] = mapped_column(Boolean, default=False)
+    review_ref: Mapped[str | None] = mapped_column(String(32))
+    review_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    review_observed_at: Mapped[datetime | None] = mapped_column(utc_datetime())
+    review_can_unban: Mapped[bool | None] = mapped_column(Boolean)
     last_error: Mapped[str | None] = mapped_column(String(240))
     updated_at: Mapped[datetime] = mapped_column(utc_datetime(), default=utcnow)
+
+
+class PartnerBanDecision(Base):
+    """A manager's authorization for one freshly checked target, with its outcome."""
+
+    __tablename__ = "partner_ban_decisions"
+    __table_args__ = (
+        ForeignKeyConstraint(("operation_id", "subscription_id"),
+                             ("partner_ban_targets.operation_id", "partner_ban_targets.subscription_id")),
+        MYSQL_TABLE_OPTIONS,
+    )
+
+    operation_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    subscription_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    review_ref: Mapped[str] = mapped_column(String(32), primary_key=True)
+    actor_id: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str] = mapped_column(String(500))
+    observed_at: Mapped[datetime] = mapped_column(utc_datetime())
+    created_at: Mapped[datetime] = mapped_column(utc_datetime(), default=utcnow)
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    settled_at: Mapped[datetime | None] = mapped_column(utc_datetime())
 
 
 class PartnerBanPanelGate(Base):

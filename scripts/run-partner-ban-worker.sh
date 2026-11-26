@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 python="${1:?Pass the executable for the installed Python virtual environment.}"
+worker="${2:-partner-ban}"
+case "$worker" in
+  partner-ban) module=app.partner_ban_worker ;;
+  presence) module=app.presence_worker ;;
+  *) echo "Unknown background worker." >&2; exit 2 ;;
+esac
 child=
 stopping=0
 
@@ -13,7 +19,7 @@ request_stop() {
 trap request_stop TERM INT
 
 while (( !stopping )); do
-  "$python" -m app.partner_ban_worker &
+  "$python" -m "$module" &
   child=$!
   if (( stopping )); then request_stop; fi
   if wait "$child"; then code=0; else code=$?; fi
@@ -22,7 +28,7 @@ while (( !stopping )); do
     wait "$child" 2>/dev/null || true
     break
   fi
-  printf 'Partner blocking worker exited (%s); restarting in 3 seconds.\n' "$code" >&2
+  printf '%s worker exited (%s); restarting in 3 seconds.\n' "$worker" "$code" >&2
   sleep 3 &
   child=$!
   if (( stopping )); then request_stop; fi

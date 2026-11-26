@@ -1,0 +1,29 @@
+# Rendered by scripts/render-host-templates.sh. Install with the API unit only
+# when systemd manages the individual processes instead of the main launcher.
+[Unit]
+Description=Partner Console presence collector
+After=network-online.target
+Wants=network-online.target
+PartOf=partnerconsole-api.service
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+Group=@SERVICE_USER@
+WorkingDirectory=@ROOT@
+EnvironmentFile=@ROOT@/config/api.env
+Environment=TMPDIR=@ROOT@/runtime/tmp
+Environment=PYTHONPYCACHEPREFIX=@ROOT@/runtime/cache/pyc
+ExecCondition=@ROOT@/backend/.venv/bin/python -m app.presence_worker --is-enabled
+ExecStart=@ROOT@/backend/.venv/bin/python -m app.presence_worker
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=50
+NoNewPrivileges=true
+PrivateTmp=false
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=@ROOT@/data @ROOT@/logs @ROOT@/runtime
+UMask=0077
+StandardOutput=append:@ROOT@/logs/presence.log
+StandardError=append:@ROOT@/logs/presence.log

@@ -17,13 +17,13 @@ from app.core.security import (
 )
 from app.models import Partner, PartnerProductCredit, PartnerProductPolicy, Product, Subscription, WalletLedger
 from app.schemas.dto import ChangeSubIn, ConfirmationIn, CreateSubIn, LoginIn, NoteIn, QuoteIn
-from app.services import consent
+from app.services import consent, presence as connections
 from app.services.money_sync import drive_operation
 from app.services.billing import dec_str
 from app.services.panels import client_for_panel
 from app.services.present import (
     present_ledger, present_live, present_product, present_subscription,
-    unsupported_online_page, unsupported_presence,
+    unsupported_online_page,
 )
 from app.services.product_policy import EffectivePolicy
 from app.services.subscriptions import (
@@ -139,7 +139,7 @@ def dashboard(db: Session = Depends(get_db), partner: Partner = Depends(current_
         "username": partner.username,
         "balance_toman": int(partner.balance_toman),
         "subscription_count": count,
-        "presence": {**unsupported_presence(), "online_count": None},
+        "presence": connections.summary(db, partner.id, count),
         "credits": _catalog(db, partner.id),
     }
 
@@ -150,20 +150,11 @@ def products(db: Session = Depends(get_db), partner: Partner = Depends(current_p
 
 
 def _list_subs(db: Session, partner_id: int, q: str | None, limit: int, offset: int,
-               product_id=None, panel_id=None, status=None, expiry_from=None, expiry_to=None):
+               product_id=None, panel_id=None, status=None, expiry_from=None, expiry_to=None, *, online_only=False):
     from app.services.subscription_filters import predicates
     filters = predicates(partner_id=partner_id, q=q, product_id=product_id, panel_id=panel_id,
                          status=status, expiry_from=expiry_from, expiry_to=expiry_to)
-    query = select(Subscription).where(*filters).options(
-        joinedload(Subscription.partner), joinedload(Subscription.product).joinedload(Product.panel),
-    )
-    total = db.scalar(select(func.count()).select_from(Subscription).where(*filters)) or 0
-    rows = db.execute(query.order_by(Subscription.id.desc()).limit(limit).offset(offset)).unique().scalars().all()
-    return {
-        "items": [present_subscription(row) for row in rows],
-        "total": total,
-        "presence": unsupported_presence(),
-    }
+    return connections.subscription_page(db, filters, limit, offset, online_only=online_only)
 
 
 @router.get("/subscriptions")
@@ -180,9 +171,10 @@ def list_subscriptions(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
-    if presence == "online":
+    if presence == "online" and connections.configured_paths() is None:
         return unsupported_online_page()
-    return _list_subs(db, partner.id, q, limit, offset, product_id, panel_id, status, expiry_from, expiry_to)
+    return _list_subs(db, partner.id, q, limit, offset, product_id, panel_id, status, expiry_from, expiry_to,
+                      online_only=presence == "online")
 
 
 def _session(request: Request) -> dict:
@@ -284,7 +276,13 @@ def detail(sub_id: int, db: Session = Depends(get_db), partner: Partner = Depend
             live_error=public_error(exc),
         )
     data["balance_toman"] = int(partner.balance_toman)
+    data["presence"] = connections.for_subscription(db, sub)
     return data
+
+
+@router.get("/subscriptions/{sub_id}/presence")
+def subscription_presence(sub_id: int, db: Session = Depends(get_db), partner: Partner = Depends(current_partner)):
+    return connections.for_subscription(db, get_subscription(db, sub_id, partner.id))
 
 
 @router.post("/subscriptions/{sub_id}/increase")

@@ -165,6 +165,9 @@ const partnerFields: EditField<PartnerField>[] = [
 ];
 
 type BanDirection = "ban" | "unban";
+type TargetDecision = "keep" | "unban";
+type TargetReview = {ref:string; observed_at:string; username:string; panel_id:number; remote_user_id:number; can_unban:boolean};
+type BanIssue = {subscription_id:number; state:"attention"|"retry"; reason:string|null; review?:TargetReview|null};
 type BanJob = {
   id: number;
   direction: BanDirection | null;
@@ -172,18 +175,19 @@ type BanJob = {
   total: number | null;
   applied: number;
   unchanged: number;
+  preserved?: number;
   attention: number;
   retrying: number;
   updated_at: string | null;
   last_error: string | null;
   can_retry: boolean;
-  issues?: {subscription_id:number; state:"attention"|"retry"; reason:string|null}[];
+  issues?: BanIssue[];
 };
 type BanStatus = { banned: boolean; job: BanJob | null };
 const banAction = {ban:"مسدود کردن حساب",unban:"رفع مسدودی حساب"};
 const banWarning = {
   ban:"پس از ثبت، دسترسی همکار بسته می‌شود. اشتراک‌ها به‌تدریج در پس‌زمینه مسدود می‌شوند.",
-  unban:"فقط اشتراک‌هایی باز می‌شوند که به‌خاطر مسدودی همکار بسته شده‌اند. ورود پس از تکمیل عملیات باز می‌شود.",
+  unban:"اشتراک‌های مسدودشده در همین فرایند بررسی می‌شوند. موارد مبهم به تصمیم مدیر نیاز دارند. ورود پس از تکمیل عملیات باز می‌شود.",
 };
 const banPhase: Record<BanJob["state"], string> = {
   discovering:"در حال شمارش اشتراک‌ها", running:"در حال پردازش اشتراک‌ها",
@@ -197,6 +201,8 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
   const [readError,setReadError]=useState("");
   const [writeError,setWriteError]=useState("");
   const [confirmed,setConfirmed]=useState<BanDirection|null>(null);
+  const [reviewing,setReviewing]=useState<{jobId:number; subscriptionId:number; evidence:TargetReview; action:TargetDecision}|null>(null);
+  const [decisionNote,setDecisionNote]=useState("");
   const [saving,setSaving]=useState(false);
   const [accepted,setAccepted]=useState<number|null>(null);
   const [refresh,setRefresh]=useState(0);
@@ -249,19 +255,21 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
     return ()=>{disposed=true;clearTimeout(timer);document.removeEventListener("visibilitychange",onVisibility);};
   },[statusPath,token,refresh]);
 
-  async function submit(direction:BanDirection,jobId?:number){
+  async function submit(direction:BanDirection,jobId?:number,decision?:NonNullable<typeof reviewing>){
     if(disabled||writeLock.current||uncertain)return;
     writeLock.current=true;revision.current++;setSaving(true);setWriteError("");
     try {
-      const path=jobId===undefined?`${base}/${direction}`:`${endpoint}/${jobId}/retry`;
-      const result=await api<BanStatus&{job_id:number}>(path,{method:"POST",body:{mode:"background"},reviewSession:token});
-      setStatus(result);install.current(result.banned);setAccepted(result.job_id);setConfirmed(null);setReadError("");
+      const path=decision?`${endpoint}/${decision.jobId}/targets/${decision.subscriptionId}/resolve`
+        :jobId===undefined?`${base}/${direction}`:`${endpoint}/${jobId}/retry`;
+      const body=decision?{review_ref:decision.evidence.ref,action:decision.action,note:decisionNote.trim()}:{mode:"background"};
+      const result=await api<BanStatus&{job_id:number}>(path,{method:"POST",body,reviewSession:token});
+      setStatus(result);install.current(result.banned);setAccepted(result.job_id);setConfirmed(null);setReviewing(null);setReadError("");
     } catch(err){
       const message=err instanceof Error?err.message:"ثبت عملیات ناموفق بود.";
       setWriteError(message);
       if(err instanceof ApiError&&(err.status===0||err.status>=500||err.status===409)){
-        if(err.status===0||err.status>=500)unknownWrite.current={direction,previousId:status?.job?.id,retryId:jobId};
-        setUncertain(true);setConfirmed(null);
+        if(!decision&&(err.status===0||err.status>=500))unknownWrite.current={direction,previousId:status?.job?.id,retryId:jobId};
+        setUncertain(true);setConfirmed(null);setReviewing(null);
       }
     } finally {
       writeLock.current=false;setSaving(false);setRefresh(value=>value+1);
@@ -271,7 +279,9 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
   const job=status?.job;
   const direction=status?.banned?"unban":"ban";
   const active=job&&job.state!=="completed";
-  const done=job?job.applied+job.unchanged:0;
+  const done=job?job.applied+job.unchanged+(job.preserved??0):0;
+  const reviewCurrent=Boolean(reviewing&&job?.id===reviewing.jobId&&job.state==="attention"&&
+    job.issues?.some(issue=>issue.subscription_id===reviewing.subscriptionId&&issue.review?.ref===reviewing.evidence.ref));
   const totalLabel=job?.state==="discovering"?"در حال شمارش":"نامشخص";
   return <div className="space-y-2">
     <h3 className="font-bold text-sm">مسدودی حساب</h3>
@@ -285,15 +295,24 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
       <Facts rows={[
         ["تمام‌شده / کل",`${formatInt(done)} / ${job.total===null?totalLabel:formatInt(job.total)}`],
         ["تغییرکرده / بدون نیاز به تغییر",`${formatInt(job.applied)} / ${formatInt(job.unchanged)}`],
+        ...(job.preserved?[["مسدودی مستقل حفظ‌شده",formatInt(job.preserved)] as [string,string]]:[]),
         ["باقی‌مانده",job.total===null?totalLabel:formatInt(job.total-done)],
         ["در انتظار تلاش / نیازمند بررسی",`${formatInt(job.retrying)} / ${formatInt(job.attention)}`],
         ["آخرین پیشرفت",job.updated_at?new Date(job.updated_at).toLocaleString("fa-IR",{dateStyle:"short",timeStyle:"short"}):"—"],
       ]}/>
       {job.last_error&&<Banner tone="warn">{job.last_error}</Banner>}
-      {!!job.issues?.length&&<details className="pc-quiet">
-        <summary className="cursor-pointer">نمونهٔ اشتراک‌های نیازمند پیگیری</summary>
-        <ul className="list-disc ps-6">
-          {job.issues.map(issue=><li key={issue.subscription_id}>اشتراک {formatInt(issue.subscription_id)} · {issue.reason||(issue.state==="attention"?"نیازمند بررسی":"در انتظار تلاش مجدد")}</li>)}
+      {!!job.issues?.length&&<details className="pc-quiet" open={job.state==="attention"}>
+        <summary className="cursor-pointer">اشتراک‌های نیازمند پیگیری</summary>
+        <ul className="list-disc space-y-2 ps-6">
+          {job.issues.map(({subscription_id,state,reason,review})=><li key={subscription_id}>
+            اشتراک {formatInt(subscription_id)} · {reason||(state==="attention"?"نیازمند بررسی":"در انتظار تلاش مجدد")}
+            {review&&job.state==="attention"&&<div className="mt-2 flex flex-wrap gap-2">
+              {(["keep",...(review.can_unban?["unban"]:[])] as TargetDecision[]).map(action=><Button key={action} tone="ghost"
+                disabled={disabled||saving||uncertain||Boolean(readError)} onClick={()=>{
+                  setWriteError("");setDecisionNote("");setReviewing({jobId:job.id,subscriptionId:subscription_id,evidence:review,action});
+                }}>{action==="keep"?"حفظ مسدودی":"رفع مسدودی این اشتراک"}</Button>)}
+            </div>}
+          </li>)}
         </ul>
       </details>}
       {job.can_retry&&job.direction&&<Button tone="ghost" disabled={disabled||saving||uncertain||Boolean(readError)} onClick={()=>{if(job.direction)void submit(job.direction,job.id);}}>ادامهٔ همین عملیات</Button>}
@@ -301,13 +320,34 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
     {active&&accepted===job.id&&<p className="pc-quiet">عملیات پذیرفته شد و در پس‌زمینه ادامه دارد.</p>}
     {!status&&!readError&&<p className="pc-quiet">در حال دریافت وضعیت عملیات…</p>}
     {readError&&<><Banner tone="warn">{status?"آخرین وضعیت ثبت‌شده نمایش داده می‌شود. ":""}{readError}</Banner><Button tone="ghost" onClick={()=>setRefresh(value=>value+1)}>دریافت دوبارهٔ وضعیت</Button></>}
-    {writeError&&!confirmed&&<Banner>{writeError}</Banner>}
+    {writeError&&!confirmed&&!reviewing&&<Banner>{writeError}</Banner>}
     {operationId?<ActionLink href={`${base}/access`} secondary>وضعیت جاری حساب</ActionLink>:status&&!active&&<><p className="pc-quiet">{banWarning[direction]}</p><Button tone={status.banned?"ghost":"danger"} disabled={disabled||saving||uncertain||Boolean(readError)} onClick={()=>{setWriteError("");setConfirmed(direction);}}>{banAction[direction]}</Button></>}
     {confirmed&&<Modal title={banAction[confirmed]} error={writeError} onClose={()=>{if(!saving)setConfirmed(null);}}>
       <Banner tone="warn">{banWarning[confirmed]}</Banner>
       <div className="mt-4 flex flex-wrap gap-2">
         <Button tone={confirmed==="ban"?"danger":"primary"} disabled={disabled||saving||Boolean(active)||Boolean(readError)||direction!==confirmed} onClick={()=>void submit(confirmed)}>{saving?"در حال ثبت…":"تأیید"}</Button>
         <Button tone="ghost" disabled={saving} onClick={()=>setConfirmed(null)}>انصراف</Button>
+      </div>
+    </Modal>}
+    {reviewing&&<Modal title={reviewing.action==="keep"?"حفظ مسدودی اشتراک":"تأیید رفع مسدودی اشتراک"} error={writeError}
+      onClose={()=>{if(!saving)setReviewing(null);}}>
+      <div className="space-y-3">
+        <Facts rows={[
+          ["اشتراک",`${reviewing.evidence.username} · ${formatInt(reviewing.subscriptionId)}`],
+          ["پنل / شناسهٔ کاربر پنل",`${formatInt(reviewing.evidence.panel_id)} / ${formatInt(reviewing.evidence.remote_user_id)}`],
+          ["وضعیت مشاهده‌شده", "مسدود"],
+          ["زمان مشاهده",new Date(reviewing.evidence.observed_at).toLocaleString("fa-IR",{dateStyle:"short",timeStyle:"short"})],
+        ]}/>
+        <Banner tone="warn">{reviewing.action==="keep"?"پس از کنترل دوباره، مسدودی این اشتراک حفظ و همین هدف تعیین تکلیف می‌شود."
+          :"منشأ این مسدودی قطعی نیست. با ثبت تصمیم، مدیر اجازه می‌دهد فقط همین اشتراک پس از تطبیق دوبارهٔ هویت و وضعیت باز شود."}</Banner>
+        {!reviewCurrent&&<Banner tone="warn">وضعیت این هدف تغییر کرده است. پس از بازخوانی دوباره تصمیم بگیرید.</Banner>}
+        <Field label="دلیل تصمیم"><textarea className={inputClass} rows={3} maxLength={500} value={decisionNote}
+          disabled={saving} onChange={event=>setDecisionNote(event.target.value)}/></Field>
+        <div className="flex flex-wrap gap-2">
+          <Button disabled={!reviewCurrent||disabled||saving||uncertain||Boolean(readError)||decisionNote.trim().length<5}
+            onClick={()=>{if(job?.direction)void submit(job.direction,job.id,reviewing);}}>{saving?"در حال ثبت…":"ثبت تصمیم"}</Button>
+          <Button tone="ghost" disabled={saving} onClick={()=>setReviewing(null)}>انصراف</Button>
+        </div>
       </div>
     </Modal>}
   </div>;

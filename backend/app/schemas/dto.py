@@ -26,6 +26,14 @@ class PartnerBanIn(BaseModel):
     mode: Literal["background"]
 
 
+class ResolvePartnerBanTargetIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    review_ref: str = Field(pattern=r"^[0-9a-f]{32}$")
+    action: Literal["keep", "unban"]
+    note: str = Field(min_length=5, max_length=500)
+
+
 class PanelIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     base_url: str

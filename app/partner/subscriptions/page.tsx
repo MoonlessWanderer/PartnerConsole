@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState, type RefObject } from "react";
 import { SubscriptionFilters, subscriptionQuery } from "@/components/SubscriptionFilters";
-import { SubscriptionConnection, UnavailableOnlineFilter } from "@/components/SubscriptionPresence";
+import { ConnectionTime, pollVisiblePresence, SubscriptionConnection, UnavailableOnlineFilter,
+  usePresenceExpired } from "@/components/SubscriptionPresence";
 import { Badge, Banner, Skeleton } from "@/components/ui";
 import { Icon, IconTile } from "@/components/Icons";
 import { api } from "@/lib/api";
@@ -154,34 +155,41 @@ function SubscriptionResults({
   const [result, setResult] = useState<Result | null>(null);
 
   useEffect(() => {
-    let active = true;
+    let initial = true;
     const params = new URLSearchParams(listQuery);
     params.set("limit", String(pageSize));
     params.set("offset",String(offset));
 
     function publish(result: Result) {
-      if (!active || window.location.pathname !== subscriptionsPath) return;
+      if (window.location.pathname !== subscriptionsPath) return;
       const current = new URLSearchParams(window.location.search);
       if (subscriptionQuery(current).toString() === listQuery) {
         setResult(result);
       }
     }
 
-    api<SubscriptionPage>(`${subscriptionsPath}?${params}`).then(
-      (data) => publish({ data }),
-      (error: unknown) => publish({ error: error instanceof Error ? error.message : "دریافت اشتراک‌ها ممکن نشد." }),
-    );
-    return () => { active = false; };
+    return pollVisiblePresence(async (current) => {
+      const data = await api<SubscriptionPage>(`${subscriptionsPath}?${params}`);
+      if (current()) {
+        publish({ data });
+        initial = false;
+      }
+      return data.presence != null && data.presence.status !== "unsupported";
+    }, {immediate: true, onError: (error) => {
+      if (initial) publish({ error: error instanceof Error ? error.message : "دریافت اشتراک‌ها ممکن نشد." });
+    }});
   }, [query, offset, listQuery]);
 
+  const data = result && "data" in result ? result.data : undefined;
+  const expired = usePresenceExpired(data?.presence);
   if (result && "error" in result) {
     return <div className={styles.error}><Banner>{result.error}</Banner></div>;
   }
 
-  const data = result?.data;
   const onlineFilter = new URLSearchParams(listQuery).get("presence") === "online";
-  if (data && onlineFilter) {
-    return <div className="p-3"><UnavailableOnlineFilter path={subscriptionsPath} query={listQuery}/></div>;
+  if (data && onlineFilter && (data.total == null || expired)) {
+    return <div className="p-3"><UnavailableOnlineFilter path={subscriptionsPath} query={listQuery}
+      presence={data.presence} expired={expired}/></div>;
   }
   const total = data?.total ?? 0;
   const hasPrevious = offset > 0;
@@ -190,8 +198,10 @@ function SubscriptionResults({
   return (
     <>
       <p className={styles.count} id="partner-subscription-count" role="status">
-        {data ? `${formatInt(total)} اشتراک` : "در حال بارگذاری اشتراک‌ها…"}
+        {data ? `${formatInt(total)} اشتراک${onlineFilter ? (data.presence?.coverage === "partial" ? " آنلاین در پوشش نود" : " آنلاین") : ""}`
+          : "در حال بارگذاری اشتراک‌ها…"}
       </p>
+      {onlineFilter && <ConnectionTime presence={data?.presence}/>}
       {!data&&<Skeleton label="در حال بارگذاری اشتراک‌ها…"/>}
       {data && (
         <>
@@ -215,7 +225,8 @@ function SubscriptionResults({
                       <td>{row.used_gb==null?"نامشخص":formatGb(row.used_gb)} / {formatGb(row.traffic_cap_gb)}</td>
                       <td><bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi></td>
                       <td>{formatDays(row.days_left)}</td>
-                      <td><Status row={row}/><SubscriptionConnection presence={row.presence}/></td>
+                      <td><Status row={row}/><SubscriptionConnection presence={row.presence}
+                        expired={expired && Boolean(row.presence?.valid_until)}/></td>
                       <td>
                         <Link
                           className={styles.manageLink}
@@ -252,7 +263,7 @@ function SubscriptionResults({
                         <span>مصرف {row.used_gb == null ? "نامشخص" : formatGb(row.used_gb)}</span>
                         <span>سقف حجم {formatGb(row.traffic_cap_gb)}</span>
                         <span>انقضا <bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi></span>
-                        <SubscriptionConnection presence={row.presence}/>
+                        <SubscriptionConnection presence={row.presence} expired={expired && Boolean(row.presence?.valid_until)}/>
                       </span>
                     </Link>
                   </li>
@@ -262,6 +273,7 @@ function SubscriptionResults({
           ) : (
             <p className={styles.empty}>
               {total > 0 ? "در این صفحه اشتراکی نیست." :
+                onlineFilter ? "در این محدوده اشتراک آنلاینی نیست." :
                 query ? "اشتراکی با این نام کاربری پیدا نشد" : "اشتراکی ندارید."}
             </p>
           )}

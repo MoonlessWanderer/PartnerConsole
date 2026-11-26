@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
+import json
 import random
 from collections import OrderedDict
-from datetime import timezone
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from threading import Event
@@ -19,7 +20,8 @@ from app.core.config import settings
 from app.core.errors import PanelCredentialsRejected, PanelRateLimited
 from app.core.timeutil import utcnow
 from app.integrations.v2board import PanelUserNotFound
-from app.models import Panel, PanelOperation, PartnerBanJob, PartnerBanPanelGate, PartnerBanTarget, Product, Subscription
+from app.models import (Panel, PanelOperation, PartnerBanDecision, PartnerBanJob, PartnerBanPanelGate, PartnerBanTarget,
+                        Product, Subscription)
 from app.services import partner_ban as batches
 from app.services.consent import recovery_target
 from app.services.panels import client_for_panel
@@ -51,6 +53,13 @@ class Paused(Exception):
 
 class TargetIssue(Exception):
     """Fixed Persian reasons that may be shown without redaction."""
+
+
+class ReviewRequired(TargetIssue):
+    def __init__(self, fingerprint, *, can_unban=False):
+        super().__init__(AMBIGUOUS)
+        self.fingerprint = fingerprint
+        self.can_unban = can_unban
 
 
 def _epoch(now):
@@ -171,10 +180,7 @@ def _discover(db, job):
 def _source_for_legacy(db, op, banned):
     if banned:
         return None
-    return db.scalar(select(PartnerBanJob.operation_id).where(
-        PartnerBanJob.partner_id == op.partner_id, PartnerBanJob.banned.is_(True),
-        PartnerBanJob.state == "completed", PartnerBanJob.operation_id < op.id,
-    ).order_by(PartnerBanJob.operation_id.desc()).limit(1))
+    return batches.completed_ban(db, op.partner_id, before=op.id)
 
 
 def _legacy_row(db, job, op, payload):
@@ -260,6 +266,28 @@ def _check_user(data, target, source):
     return _flag(data.get("banned")), created
 
 
+def _remote_identity(user, created):
+    uuid = user.get("uuid")
+    uuid = uuid if isinstance(uuid, str) and 0 < len(uuid) <= 64 else None
+    values = (_integer(user.get("id")), user["email"].casefold(), created, uuid)
+    return sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
+
+
+def _created_epoch(value):
+    epoch = _integer(value)
+    if epoch is not None:
+        return epoch if epoch > 0 else None
+    try:
+        parsed = datetime.fromisoformat(value)
+        return int(parsed.timestamp()) if parsed.tzinfo else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _clear_review(target):
+    target.review_ref = target.review_fingerprint = target.review_observed_at = target.review_can_unban = None
+
+
 def _payload(data, target, banned):
     # user/update requires email/role flags and derives the group from plan_id.
     # Preserve the panel's current plan and inviter. Do not send traffic caps,
@@ -285,6 +313,8 @@ def _outcome(db, job, target, state, reason=None, *, ready_at=0):
         job.applied += 1
     elif state == "unchanged":
         job.unchanged += 1
+    elif state == "preserved":
+        job.preserved += 1
     elif state == "attention":
         job.attention += 1
     elif state == "retry":
@@ -300,6 +330,7 @@ class PartnerBanWorker:
         self.stop = stop if stop is not None else Event()
         self.gateways = OrderedDict()
         self.legacy_data = None
+        self.legacy_source = None
         rate = settings.partner_ban_panel_requests_per_minute
         self.interval_ms = interval_ms if interval_ms is not None else (60_000 + rate - 1) // rate
 
@@ -360,6 +391,47 @@ class PartnerBanWorker:
             self.legacy_data = None
             job.state = "running"
 
+    def _historical_cutoff(self, db, job, target, panel):
+        """The journal can establish membership and identity, never automatic unban."""
+        if job.source_ban_id is None:
+            # An already accepted unban may predate the completed-journal lookup.
+            job.source_ban_id = batches.completed_ban(db, job.partner_id, before=job.operation_id)
+        operation_id = job.source_ban_id
+        if operation_id is None:
+            return None
+        if self.legacy_source is None or self.legacy_source[0] != operation_id:
+            source_job = db.get(PartnerBanJob, operation_id)
+            self.legacy_source = (operation_id, None, {})
+            if source_job is None or source_job.legacy:
+                old = db.get(PanelOperation, operation_id)
+                if (old is not None and old.partner_id == job.partner_id and old.kind == "partner_ban"
+                        and old.status == "completed" and old.id < job.operation_id):
+                    data = batches._legacy_payload(old)
+                    if data.get("banned") is True and isinstance(data.get("targets"), list):
+                        members = {}
+                        for item in data["targets"]:
+                            if isinstance(item, dict) and type(item.get("sub_id")) is int:
+                                sub_id = item["sub_id"]
+                                members[sub_id] = item if sub_id not in members else None
+                        self.legacy_source = (operation_id, old.created_at, members)
+        _, cutoff, members = self.legacy_source
+        if cutoff is None:
+            return None
+        saved = members.get(target.subscription_id)
+        if (saved is None or saved.get("done") is not True or saved.get("foreign") not in (False, None)
+                or saved.get("panel_id") != target.panel_id or saved.get("v2_user_id") != target.user_id
+                or f"{saved.get('username')}@{saved.get('email_domain')}".casefold() != target.email.casefold()
+                or panel.updated_at > cutoff):
+            raise TargetIssue(MISMATCH)
+        subscription_created = db.scalar(select(Subscription.created_at).where(
+            Subscription.id == target.subscription_id, Subscription.partner_id == job.partner_id,
+        ))
+        if subscription_created is None:
+            raise TargetIssue(MISMATCH)
+        cutoff = min(cutoff, subscription_created)
+        utc_cutoff = cutoff if cutoff.tzinfo is not None else cutoff.replace(tzinfo=timezone.utc)
+        return int(utc_cutoff.timestamp())
+
     def _reserve_request(self, db, operation_id, token, origin_key):
         while not self.stop.is_set():
             op, job = _locked(db, operation_id, token)
@@ -391,7 +463,7 @@ class PartnerBanWorker:
         target.acknowledged = acknowledged
         db.commit()
 
-    def _perform(self, db, op_id, token, job, target, panel, source):
+    def _perform(self, db, op_id, token, job, target, panel, source, *, cutoff=None, action=None):
         origin_key = target.origin_key
         gate = _gate(db, origin_key)
         now = batches.now_ms()
@@ -415,15 +487,27 @@ class PartnerBanWorker:
         except PanelUserNotFound as exc:
             raise TargetIssue(REMOTE_GONE) from exc
         remote, created = _check_user(user, target, source)
+        fingerprint = _remote_identity(user, created)
+        remote_epoch = _created_epoch(created) if cutoff is not None else None
+        if remote_epoch is not None and remote_epoch > cutoff:
+            raise TargetIssue(MISMATCH)
+        if action is not None:
+            if (fingerprint != target.review_fingerprint or (not remote and (action == "keep" or not target.sent))
+                    or (action == "unban" and (banned or cutoff is None or remote_epoch is None))):
+                raise TargetIssue(batches.REVIEW_CHANGED)
+            if action == "keep":
+                return "preserved", True
         if remote == banned:
             if banned and (target.sent or legacy) and not target.acknowledged:
-                raise TargetIssue(AMBIGUOUS)
+                raise ReviewRequired(fingerprint)
             return "applied" if target.acknowledged else "unchanged", True
         if target.acknowledged:
             # A previously confirmed change has since been overridden upstream.
+            if remote and not banned:
+                raise ReviewRequired(fingerprint)
             raise TargetIssue(AMBIGUOUS)
-        if not banned and source is None:
-            raise TargetIssue(AMBIGUOUS)
+        if not banned and source is None and action != "unban":
+            raise ReviewRequired(fingerprint, can_unban=cutoff is not None and remote_epoch is not None)
         body = _payload(user, target, banned)
         # Persist the fact a send may happen, then authorize every actual HTTP
         # request using the fenced gate. An uncertain reply always forces a read.
@@ -434,15 +518,23 @@ class PartnerBanWorker:
 
     def _dispatch(self, db, op, job, token, target):
         op_id, sub_id, partner_id = op.id, target.subscription_id, job.partner_id
+        decision_ref = target.review_ref
+        decision = db.get(PartnerBanDecision, (op_id, sub_id, decision_ref)) if decision_ref else None
+        action = decision.action if decision is not None and decision.outcome is None else None
+        observation = None
         next_attempt = 0
         try:
             panel = _fresh_panel(db, job, target)
             source = None if job.banned else _owned_source(db, job, target)
-            result = self._perform(db, op_id, token, job, target, panel, source)
+            cutoff = self._historical_cutoff(db, job, target, panel) if not job.banned and source is None else None
+            result = self._perform(db, op_id, token, job, target, panel, source, cutoff=cutoff, action=action)
             if result is None:
                 return job, op
             state, remote_holds = result
             reason = None
+        except ReviewRequired as exc:
+            state, reason, remote_holds = "attention", str(exc), False
+            observation = exc
         except TargetIssue as exc:
             state, reason, remote_holds = "attention", str(exc), False
         except PanelCredentialsRejected:
@@ -480,7 +572,7 @@ class PartnerBanWorker:
         if state is None:
             target.attempts = max(target.attempts - 1, 0)
             return job, op
-        if state in ("applied", "unchanged"):
+        if state in ("applied", "unchanged", "preserved"):
             try:
                 _fresh_panel(db, job, target)
             except TargetIssue as exc:
@@ -489,10 +581,20 @@ class PartnerBanWorker:
                 sub = db.get(Subscription, target.subscription_id)
                 if target.initial_remote_banned is None:
                     target.initial_remote_banned = job.banned
-                sub.banned = job.banned
-                sub.blocked_by_partner_ban = bool(job.banned and target.acknowledged)
+                sub.banned = job.banned or state == "preserved"
+                sub.blocked_by_partner_ban = bool(state != "preserved" and job.banned and target.acknowledged)
                 sub.updated_at = utcnow()
                 target.attributed = bool(job.banned and target.acknowledged and remote_holds)
+        if action is not None and state != "retry":
+            decision = db.get(PartnerBanDecision, (op_id, sub_id, decision_ref))
+            decision.outcome = "invalidated" if state == "attention" else state
+            decision.settled_at = utcnow()
+            _clear_review(target)
+        if observation is not None:
+            target.review_ref = uuid4().hex
+            target.review_fingerprint = observation.fingerprint
+            target.review_observed_at = utcnow()
+            target.review_can_unban = observation.can_unban
         _outcome(db, job, target, state, reason, ready_at=next_attempt if state == "retry" else 0)
         return job, op
 
@@ -509,7 +611,7 @@ class PartnerBanWorker:
                 _discover(db, job)
                 job.updated_at = utcnow()
             else:
-                pending_count = job.total - job.applied - job.unchanged - job.attention
+                pending_count = job.total - job.applied - job.unchanged - job.preserved - job.attention
                 if pending_count == 0:
                     partner_id = job.partner_id
                     # Preserve the owner → operation lock ordering of API mutations.

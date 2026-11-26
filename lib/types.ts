@@ -66,11 +66,13 @@ export type Product = {
 };
 
 export type SubscriptionPresence = {
-  status: "unsupported";
-  source: null;
-  source_observed_at: null;
-  collected_at: null;
-  coverage: "unavailable";
+  status: "online" | "offline" | "unknown" | "stale" | "unsupported";
+  source: "v2board_node_active_links" | null;
+  source_observed_at: string | null;
+  collected_at: string | null;
+  valid_until?: string | null;
+  coverage: "complete" | "partial" | "unavailable";
+  online_count?: number | null;
 };
 
 export type SubscriptionRow = {

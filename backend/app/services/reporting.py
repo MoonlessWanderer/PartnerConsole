@@ -12,7 +12,7 @@ import hashlib
 import hmac
 import json
 
-from sqlalchemy import String, Numeric, Integer, and_, case, cast, func, literal, or_, select, true, union_all
+from sqlalchemy import String, Numeric, Integer, and_, case, cast, func, literal, literal_column, or_, select, true, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -35,6 +35,14 @@ REFUNDS = ("decrease", "delete")
 NOTIFY_STATUSES = ("attention", "completed", "failed", "closed")
 METRIC_COUNTS = ("orders", "missing_details")
 METRIC_AMOUNTS = ("toman", "credit_gb", "credit_days", "refund_gb", "refund_days")
+METRIC_JSON_PATHS = {
+    "charge_toman": "$.charge.toman",
+    "reset_cost": "$.cost",
+    "charge_credit_gb": "$.charge.gb_from_credit",
+    "charge_credit_days": "$.charge.days_from_credit",
+    "refund_gb": "$.gb_back",
+    "refund_days": "$.days_back",
+}
 
 
 def period(start: str | None, end: str | None, *, default_days: int = 30):
@@ -50,13 +58,27 @@ def period(start: str | None, end: str | None, *, default_days: int = 30):
     return left, right, {"start": format_jalali_date(first), "end": format_jalali_date(last)}
 
 
-def _json_number(db: Session, path: str):
-    safe_payload = case((func.json_valid(PanelOperation.payload) == 1, PanelOperation.payload), else_=literal("{}"))
-    raw = func.json_extract(safe_payload, path)
+def _safe_json_payload():
+    return case((func.json_valid(PanelOperation.payload) == 1, PanelOperation.payload), else_=literal("{}"))
+
+
+def _json_number(db: Session, key: str, projected=None):
+    raw = projected.c[key] if projected is not None else func.json_extract(_safe_json_payload(), METRIC_JSON_PATHS[key])
     if db.get_bind().dialect.name == "mysql":
         # JSON_UNQUOTE returns utf8mb4_bin, unlike the report's bound literals.
         raw = func.json_unquote(raw).collate(MYSQL_TABLE_OPTIONS["mysql_collate"])
     return cast(func.nullif(raw, "null"), Numeric(24, 6))
+
+
+def _report_projection(db, query):
+    if db.get_bind().dialect.name != "mysql":
+        return query, None
+    # Read each document once. Keep the projected values as JSON so the
+    # existing UNQUOTE/NULLIF/CAST behavior also applies to legacy payloads.
+    columns = ", ".join(f"{name} JSON PATH '{path}'" for name, path in METRIC_JSON_PATHS.items())
+    projected = func.json_table(_safe_json_payload(), literal_column(f"'$' COLUMNS ({columns})")) \
+        .table_valued(*METRIC_JSON_PATHS, name="report_json")
+    return query.join_from(PanelOperation, projected, true()), projected
 
 
 def _op_filters(owner: int | None, product_id: int | None = None):
@@ -89,14 +111,16 @@ def _number(value):
         return None
 
 
-def _metrics_columns(db):
+def _metrics_columns(db, projected):
     buy = PanelOperation.kind.in_(PURCHASES)
     refund = PanelOperation.kind.in_(REFUNDS)
-    toman = case((PanelOperation.kind == "reset_traffic", func.coalesce(_json_number(db, "$.charge.toman"), _json_number(db, "$.cost"))), else_=_json_number(db, "$.charge.toman"))
-    gb = case((PanelOperation.kind == "reset_traffic", literal(0)), else_=_json_number(db, "$.charge.gb_from_credit"))
-    days = case((PanelOperation.kind == "reset_traffic", literal(0)), else_=_json_number(db, "$.charge.days_from_credit"))
-    gb_back = _json_number(db, "$.gb_back")
-    days_back = _json_number(db, "$.days_back")
+    charge_toman = _json_number(db, "charge_toman", projected)
+    reset = PanelOperation.kind == "reset_traffic"
+    toman = case((reset, func.coalesce(charge_toman, _json_number(db, "reset_cost", projected))), else_=charge_toman)
+    gb = case((reset, literal(0)), else_=_json_number(db, "charge_credit_gb", projected))
+    days = case((reset, literal(0)), else_=_json_number(db, "charge_credit_days", projected))
+    gb_back = _json_number(db, "refund_gb", projected)
+    days_back = _json_number(db, "refund_days", projected)
     missing = or_(and_(buy, or_(toman.is_(None), gb.is_(None), days.is_(None))), and_(refund, or_(gb_back.is_(None), days_back.is_(None))))
     total = lambda c, value: func.coalesce(func.sum(case((c, value), else_=0)), 0)
     return [
@@ -160,8 +184,8 @@ def _report_products_and_totals(db, filters, search, limit, offset):
     names = (*METRIC_COUNTS, *METRIC_AMOUNTS)
     # Fold the journal once. The product search and pagination apply only to
     # group rows. The total and the product page read the same statement snapshot.
-    rollup = select(PanelOperation.product_id.label("id"), func.count().label("operation_total"),
-                    *_metrics_columns(db)).where(*filters).group_by(PanelOperation.product_id).cte("report_product_rollup")
+    query, projected = _report_projection(db, select(PanelOperation.product_id.label("id"), func.count().label("operation_total")))
+    rollup = query.add_columns(*_metrics_columns(db, projected)).where(*filters).group_by(PanelOperation.product_id).cte("report_product_rollup")
     products = select(rollup.c.id, Product.name, *(rollup.c[name] for name in names)).join(Product, Product.id == rollup.c.id)
     if search:
         products = products.where(contains_text(Product.name, search))
@@ -184,8 +208,9 @@ def _report_partner_groups(db, filters, search, limit, offset):
     page = domain.order_by(Partner.id).limit(limit).offset(offset).subquery()
     # The page contains only IDs and display names. Evaluate historical JSON
     # only for members of that page, through the partner/date index.
-    query = (select(page, *_metrics_columns(db)).join(PanelOperation, PanelOperation.partner_id == page.c.id)
-             .where(*filters).group_by(page.c.id, page.c.name).order_by(page.c.id))
+    query, projected = _report_projection(db, select(page).join(PanelOperation, PanelOperation.partner_id == page.c.id))
+    query = (query.add_columns(*_metrics_columns(db, projected)).where(*filters)
+             .group_by(page.c.id, page.c.name).order_by(page.c.id))
     rows = db.execute(query).mappings()
     return [{"id": row["id"], "name": row["name"], **_metrics(row)} for row in rows], int(total or 0)
 

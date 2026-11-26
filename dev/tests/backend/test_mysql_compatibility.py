@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_mock_engine, select
 from sqlalchemy.dialects import mysql, sqlite
 from sqlalchemy.orm import sessionmaker
@@ -151,6 +152,10 @@ def migration_config(buffer=None):
     return cfg
 
 
+def migration_head():
+    return ScriptDirectory.from_config(migration_config()).get_current_head()
+
+
 def test_full_mysql_migration_chain_compiles_offline(monkeypatch):
     output = StringIO()
     monkeypatch.setattr(settings, 'database_url', 'mysql+pymysql://synthetic@127.0.0.1/partnerpanel_test_offline')
@@ -181,7 +186,7 @@ def test_full_sqlite_chain_matches_metadata_and_preserves_decimal_and_persian(tm
             assert db.get(Partner, partner.id).balance_toman == 3_000_000_000
             db.expire_all()
             assert product.name == 'آزمایش فارسی\u200c 🙂'
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0010_partner_ban_jobs'
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == migration_head()
             assert product.price_per_gb == 1000
             assert db.scalar(select(PartnerProductCredit.credit_gb)) == Decimal("1.234567")
     finally:

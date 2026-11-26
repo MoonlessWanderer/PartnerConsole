@@ -50,3 +50,15 @@ if ! pp_launch_service partner-ban bash "$PP_ROOT/scripts/run-partner-ban-worker
   echo "The web and API are available, but the partner blocking worker could not start." >&2
   exit 1
 fi
+
+presence_config=0
+"$python" -m app.presence_worker --is-enabled || presence_config=$?
+case "$presence_config" in
+  0)
+    if ! pp_launch_service presence bash "$PP_ROOT/scripts/run-partner-ban-worker.sh" "$python" presence; then
+      echo "The presence worker failed to start. The web and API remain available." >&2
+    fi
+    ;;
+  1) ;;
+  *) echo "The presence worker did not start. Check the two presence paths in config/api.env." >&2 ;;
+esac

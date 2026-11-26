@@ -9,12 +9,13 @@ from sqlalchemy import func, select, update
 
 from app.core.errors import AppError
 from app.core.timeutil import utcnow
-from app.models import Panel, PanelOperation, Partner, PartnerBanJob, PartnerBanTarget, Product, Subscription
+from app.models import Panel, PanelOperation, Partner, PartnerBanDecision, PartnerBanJob, PartnerBanTarget, Product, Subscription
 
 ACTIVE = ("pending", "attention")
 BUSY = "تغییر مسدودی همکار ناتمام است؛ ابتدا همان عملیات را ادامه دهید"
 LEGACY_ERROR = "هویت یا پیشرفت عملیات قدیمی قابل تأیید نیست"
 MODE_REQUIRED = "برای ثبت ایمن تغییر مسدودی، صفحه را تازه‌سازی کرده و وضعیت عملیات را بررسی کنید."
+REVIEW_CHANGED = "مشاهدهٔ اشتراک تغییر کرده است. وضعیت فعلی را دوباره بررسی کنید."
 
 
 class BanConflict(AppError):
@@ -79,6 +80,7 @@ def job_view(job, op):
             "state": "attention" if op.status == "attention" or direction is None else
                      "completed" if op.status == "completed" else "discovering",
             "total": None, "applied": 0, "unchanged": 0, "attention": 0, "retrying": 0,
+            "preserved": 0,
             "requests": 0, "updated_at": _iso(op.updated_at), "next_attempt_at": None,
             "last_error": LEGACY_ERROR if direction is None else None, "can_retry": False,
         }
@@ -90,6 +92,7 @@ def job_view(job, op):
         "total": job.total if job.state != "discovering" else None,
         "applied": job.applied,
         "unchanged": job.unchanged,
+        "preserved": job.preserved,
         "attention": job.attention,
         "retrying": job.retrying,
         "requests": job.requests,
@@ -149,6 +152,19 @@ def ensure_panel_destination_can_change(db, panel_id):
         raise AppError("نشانی این پنل تا تعیین تکلیف مسدودی همکاران قابل تغییر نیست", 409)
 
 
+def completed_ban(db, partner_id, *, before=None):
+    query = select(PanelOperation.id).where(
+        PanelOperation.partner_id == partner_id, PanelOperation.kind == "partner_ban",
+        PanelOperation.status == "completed",
+    )
+    if before is not None:
+        query = query.where(PanelOperation.id < before)
+    operation_id = db.scalar(query.order_by(PanelOperation.id.desc()).limit(1))
+    if operation_id is not None and _legacy_direction(_legacy_view(db, operation_id)) is True:
+        return operation_id
+    return None
+
+
 def accept(db, *, partner_id, banned, actor):
     from app.services.subscriptions import lock_partner_row
 
@@ -174,6 +190,7 @@ def accept(db, *, partner_id, banned, actor):
     if latest and latest.state == "completed" and latest.banned == banned and partner.banned == banned:
         return _accepted(partner, latest)
 
+    source_ban_id = None if banned else completed_ban(db, partner_id)
     _lock_panel_identities(db, partner_id)
     boundary = db.scalar(select(func.max(Subscription.id)).where(Subscription.partner_id == partner_id)) or 0
     op = PanelOperation(
@@ -184,7 +201,7 @@ def accept(db, *, partner_id, banned, actor):
     db.flush()
     job = PartnerBanJob(
         operation_id=op.id, partner_id=partner_id, banned=banned, actor_id=actor.id, boundary=boundary,
-        source_ban_id=latest.operation_id if not banned and latest and latest.banned else None,
+        source_ban_id=source_ban_id,
         state="discovering",
     )
     db.add(job)
@@ -203,22 +220,71 @@ def retry(db, partner_id, operation_id):
     if job is None or op is None or job.partner_id != partner_id:
         raise AppError("عملیات پیدا نشد", 404)
     if job.state == "attention" and job.attention:
-        db.execute(update(PartnerBanTarget).where(
+        count = db.execute(update(PartnerBanTarget).where(
             PartnerBanTarget.operation_id == operation_id, PartnerBanTarget.state == "attention",
-        ).values(state="pending", attempts=0, ready_at=0))
-        job.state, job.attention, job.ready_at = "running", 0, 0
-        job.updated_at = utcnow()
-        op.status, op.last_error = "pending", None
-        db.commit()
+            PartnerBanTarget.review_ref.is_(None),
+        ).values(state="pending", attempts=0, ready_at=0)).rowcount
+        if count:
+            _resume(job, op, count)
+            db.commit()
     elif job.state == "attention":
         raise AppError(LEGACY_ERROR, 409)
     return _accepted(partner, job)
 
 
+def _resume(job, op, count):
+    job.attention -= count
+    job.state, job.ready_at = "running", 0
+    job.updated_at = utcnow()
+    op.status, op.last_error = "pending", None
+
+
+def resolve_target(db, partner_id, operation_id, subscription_id, *, actor_id, review_ref, action, note):
+    from app.services.subscriptions import lock_partner_row
+
+    note = note.strip()
+    if not 5 <= len(note) <= 500 or action not in ("keep", "unban"):
+        raise AppError("تصمیم معتبر و توضیح ۵ تا ۵۰۰ نویسه‌ای لازم است", 422)
+    partner = lock_partner_row(db, partner_id, allow_banned=True)
+    op = db.get(PanelOperation, operation_id, with_for_update=True)
+    job = db.get(PartnerBanJob, operation_id)
+    if job is None or op is None or job.partner_id != partner_id:
+        raise AppError("عملیات پیدا نشد", 404)
+    previous = db.get(PartnerBanDecision, (operation_id, subscription_id, review_ref))
+    if previous is not None:
+        if (previous.action, previous.note, previous.actor_id) == (action, note, actor_id):
+            return _accepted(partner, job)
+        raise AppError(REVIEW_CHANGED, 409)
+    target = db.get(PartnerBanTarget, (operation_id, subscription_id), with_for_update=True)
+    if target is None:
+        raise AppError("اشتراک در عملیات پیدا نشد", 404)
+    if (job.state != "attention" or target.state != "attention" or target.review_ref != review_ref
+            or target.review_observed_at is None or not target.review_fingerprint):
+        raise AppError(REVIEW_CHANGED, 409)
+    if action == "unban" and (job.banned or not target.review_can_unban):
+        raise AppError("شواهد فعلی مجوز رفع مسدودی این اشتراک را نمی‌دهد", 409)
+
+    db.add(PartnerBanDecision(operation_id=operation_id, subscription_id=subscription_id, review_ref=review_ref,
+                              actor_id=actor_id, action=action, note=note, observed_at=target.review_observed_at))
+    target.state, target.attempts, target.ready_at = "pending", 0, 0
+    _resume(job, op, 1)
+    db.commit()
+    return _accepted(partner, job)
+
+
 def issue_sample(db, operation_id):
-    rows = db.execute(select(PartnerBanTarget.subscription_id, PartnerBanTarget.state, PartnerBanTarget.last_error)
-                      .where(PartnerBanTarget.operation_id == operation_id,
-                             PartnerBanTarget.state.in_(("attention", "retry")))
-                      .order_by(PartnerBanTarget.state, PartnerBanTarget.ready_at, PartnerBanTarget.subscription_id)
-                      .limit(12)).all()
-    return [{"subscription_id": row.subscription_id, "state": row.state, "reason": row.last_error} for row in rows]
+    rows = db.scalars(select(PartnerBanTarget).where(
+        PartnerBanTarget.operation_id == operation_id, PartnerBanTarget.state.in_(("attention", "retry")),
+    ).order_by(PartnerBanTarget.state, PartnerBanTarget.ready_at, PartnerBanTarget.subscription_id).limit(12)).all()
+    return [{"subscription_id": row.subscription_id, "state": row.state, "reason": row.last_error,
+             "review": {"ref": row.review_ref, "observed_at": _iso(row.review_observed_at),
+                        "username": row.email.partition("@")[0], "panel_id": row.panel_id,
+                        "remote_user_id": row.user_id, "can_unban": bool(row.review_can_unban)}
+             if row.review_ref and row.state == "attention" else None} for row in rows]
+
+
+def has_retryable_issue(db, operation_id):
+    return db.scalar(select(PartnerBanTarget.subscription_id).where(
+        PartnerBanTarget.operation_id == operation_id, PartnerBanTarget.state == "attention",
+        PartnerBanTarget.review_ref.is_(None),
+    ).limit(1)) is not None

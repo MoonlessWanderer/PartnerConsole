@@ -34,6 +34,7 @@ from app.schemas.dto import (
     OrderPresetIn,
     OrderPresetUpdate,
     ResolveOperationIn,
+    ResolvePartnerBanTargetIn,
 )
 from app.services.panels import (
     client_for_panel,
@@ -43,14 +44,14 @@ from app.services.panels import (
     plan_warnings,
 )
 from app.services.billing import dec_str
-from app.services import partner_ban as partner_batches
+from app.services import partner_ban as partner_batches, presence as connections
 from app.services.partner_directory import PartnerStatus, partner_filters
 from app.services.reporting import wallet_identity
 from app.services.present import present_ledger, present_panel, present_preset, present_product, present_subscription
 from app.services.product_edit import conflict, nonblank, update_product_fields
 from app.services.product_policy import (EffectivePolicy, LIMIT_FIELDS, lock_product, relation_view, resolve_policy,
                                          row_lock, validate_limits)
-from app.services.present import present_live, unsupported_online_page, unsupported_presence
+from app.services.present import present_live, unsupported_online_page
 from app.services.subscriptions import (
     Actor,
     admin_adjust,
@@ -94,12 +95,13 @@ def me(admin: AdminUser = Depends(current_admin)):
 
 @router.get("/dashboard")
 def dashboard(db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+    total = db.scalar(select(func.count()).select_from(Subscription)) or 0
     return {
         "panels": db.scalar(select(func.count()).select_from(Panel)) or 0,
         "products": db.scalar(select(func.count()).select_from(Product)) or 0,
         "partners": db.scalar(select(func.count()).select_from(Partner)) or 0,
-        "subscriptions": db.scalar(select(func.count()).select_from(Subscription)) or 0,
-        "presence": {**unsupported_presence(), "online_count": None},
+        "subscriptions": total,
+        "presence": connections.summary(db, None, total),
         "banned_partners": db.scalar(select(func.count()).select_from(Partner).where(Partner.banned.is_(True))) or 0,
     }
 
@@ -614,6 +616,7 @@ def ban_job(partner_id: int, operation_id: int | None = Query(None, ge=1),
     result = partner_batches.status_for_partner(db, partner_id, operation_id)
     if result["job"] and (result["job"]["attention"] or result["job"]["retrying"]):
         result["job"]["issues"] = partner_batches.issue_sample(db, result["job"]["id"])
+        result["job"]["can_retry"] = result["job"]["can_retry"] and partner_batches.has_retryable_issue(db, result["job"]["id"])
     return result
 
 
@@ -621,6 +624,16 @@ def ban_job(partner_id: int, operation_id: int | None = Query(None, ge=1),
 def retry_ban_job(partner_id: int, operation_id: int, response: Response,
                   db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
     result = partner_batches.retry(db, partner_id, operation_id)
+    response.headers["Location"] = "/api" + result["status_url"]
+    return result
+
+
+@router.post("/partners/{partner_id}/ban-job/{operation_id}/targets/{subscription_id}/resolve", status_code=202)
+def resolve_ban_target(partner_id: int, operation_id: int, subscription_id: int, response: Response,
+                       body: ResolvePartnerBanTargetIn, db: Session = Depends(get_db),
+                       admin: AdminUser = Depends(current_admin)):
+    result = partner_batches.resolve_target(db, partner_id, operation_id, subscription_id, actor_id=admin.id,
+                                            review_ref=body.review_ref, action=body.action, note=body.note)
     response.headers["Location"] = "/api" + result["status_url"]
     return result
 
@@ -640,21 +653,12 @@ def list_subscriptions(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
-    if presence == "online":
+    if presence == "online" and connections.configured_paths() is None:
         return unsupported_online_page()
     from app.services.subscription_filters import predicates
     filters = predicates(partner_id=partner_id, product_id=product_id, panel_id=panel_id, q=q,
                          status=status, expiry_from=expiry_from, expiry_to=expiry_to)
-    query = select(Subscription).where(*filters).options(
-        joinedload(Subscription.partner), joinedload(Subscription.product).joinedload(Product.panel),
-    )
-    total = db.scalar(select(func.count()).select_from(Subscription).where(*filters)) or 0
-    rows = db.execute(query.order_by(Subscription.id.desc()).limit(limit).offset(offset)).unique().scalars().all()
-    return {
-        "items": [present_subscription(row) for row in rows],
-        "total": total,
-        "presence": unsupported_presence(),
-    }
+    return connections.subscription_page(db, filters, limit, offset, online_only=presence == "online")
 
 
 @router.get("/subscriptions/{sub_id}")
@@ -662,11 +666,17 @@ def subscription_detail(sub_id: int, db: Session = Depends(get_db), _: AdminUser
     sub = get_subscription(db, sub_id)
     try:
         with client_for_panel(sub.product.panel) as gateway:
-            return present_live(sub, gateway)
+            data = present_live(sub, gateway)
     except AppError as exc:
         data = present_subscription(sub)
         data.update(used_gb=None, upload_gb=None, download_gb=None, subscribe_url=None, live_error=public_error(exc))
-        return data
+    data["presence"] = connections.for_subscription(db, sub)
+    return data
+
+
+@router.get("/subscriptions/{sub_id}/presence")
+def subscription_presence(sub_id: int, db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+    return connections.for_subscription(db, get_subscription(db, sub_id))
 
 
 @router.post("/subscriptions/{sub_id}/ban")

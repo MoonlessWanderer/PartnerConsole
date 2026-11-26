@@ -29,7 +29,7 @@ from app.models import LoginThrottle, PanelOperation, Partner, PartnerProductCre
 from app.services import money_sync, reporting
 from app.services.subscriptions import Actor, create_subscription, increase_subscription, update_note
 from test_billing import seed, gateway, PanelSim, NOW, jalali
-from test_mysql_compatibility import migration_config
+from test_mysql_compatibility import migration_config, migration_head
 from test_stage6_http import api_env, deletion_panel
 from test_timeline_identity import run_subscription_timeline_lifecycle
 
@@ -79,7 +79,7 @@ def mysql_engine():
             assert db.get(Partner, pid).balance_toman == 3_000_000_000
             assert db.scalar(select(PartnerProductCredit.credit_gb).where(
                 PartnerProductCredit.product_id == product_id)) == Decimal('1.234567')
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0010_partner_ban_jobs'
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == migration_head()
         yield engine
     finally:
         engine.dispose()

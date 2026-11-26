@@ -393,6 +393,7 @@ pp_wait_for_ready() {
 
 pp_abort_started_services() {
   pp_stop_service partner-ban 225 >/dev/null 2>&1 || true
+  pp_stop_service presence 225 >/dev/null 2>&1 || true
   pp_stop_service web >/dev/null 2>&1 || true
   pp_stop_service api >/dev/null 2>&1 || true
   printf '%s\n' "$1" >&2

@@ -4,7 +4,8 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ActivityTimeline } from "@/components/FinancialActivity";
 import { SubscriptionFilters, subscriptionQuery } from "@/components/SubscriptionFilters";
-import { presenceLabel, SubscriptionConnection, UnavailableOnlineFilter } from "@/components/SubscriptionPresence";
+import { ConnectionTime, pollVisiblePresence, presenceLabel, SubscriptionConnection, UnavailableOnlineFilter,
+  useDetailPresence, usePresenceExpired } from "@/components/SubscriptionPresence";
 import { api } from "@/lib/api";
 import { partnerSubscriptionReturn } from "@/lib/partner-context";
 import { STATUS_LABEL, formatDate, formatDays, formatGb, formatInt } from "@/lib/format";
@@ -29,18 +30,22 @@ function Index() {
   const rawOffset=Number(params.get("offset")||0);
   const offset=Number.isSafeInteger(rawOffset)&&rawOffset>=0?rawOffset:0;
   const pageSize=50;
-  const [total,setTotal]=useState<number|null>(null);
+  const [data,setData]=useState<SubscriptionPage|null>(null);
   const [draft,setDraft]=useState(query);
-  const [items,setItems]=useState<SubscriptionRow[]|null>(null);
   const [error,setError]=useState("");
+  const expired=usePresenceExpired(data?.presence);
+  const total=data?.total;
+  const items=data?.items;
   useEffect(()=>setDraft(query),[query]);
   useEffect(()=>{
-    let active=true;
-    setItems(null);setTotal(null);setError("");
+    let initial=true;
+    setData(null);setError("");
     const apiParams=new URLSearchParams(listQuery);apiParams.set("limit",String(pageSize));apiParams.set("offset",String(offset));
-    api<SubscriptionPage>(root+"?"+apiParams.toString()).then(data=>{if(active){setItems(data.items);setTotal(data.total);}})
-      .catch(err=>{if(active)setError(err.message);});
-    return ()=>{active=false;};
+    return pollVisiblePresence(async (current)=>{
+      const result=await api<SubscriptionPage>(root+"?"+apiParams.toString());
+      if(current()){setData(result);setError("");initial=false;}
+      return result.presence != null && result.presence.status !== "unsupported";
+    }, {immediate:true,onError:(err)=>{if(initial)setError(err instanceof Error?err.message:"دریافت اشتراک‌ها ممکن نشد.");}});
   },[listQuery,offset]);
   function visit(q:string) {
     const next=new URLSearchParams(listQuery);next.delete("offset");if(q)next.set("q",q);else next.delete("q");
@@ -56,11 +61,13 @@ function Index() {
       {draft && <Button tone="ghost" onClick={()=>{setDraft("");visit("");}}>پاک‌کردن</Button>}
     </form>
     <div className="pc-card"><SubscriptionFilters role="admin" query={listQuery} onChange={setFilter}/></div>
-    {!onlineFilter&&total!=null&&<p role="status" className="pc-quiet">{formatInt(total)} اشتراک</p>}
-    {error ? <Banner>{error}</Banner> : !items ? <Skeleton/> : onlineFilter ?
-      <UnavailableOnlineFilter path={root} query={listQuery}/> :
+    {total!=null&&!(onlineFilter&&expired)&&<p role="status" className="pc-quiet">{formatInt(total)} اشتراک
+      {onlineFilter&&(data?.presence?.coverage==="partial"?" آنلاین در پوشش نود":" آنلاین")}</p>}
+    {onlineFilter&&!expired&&total!=null&&<ConnectionTime presence={data?.presence}/>}
+    {error ? <Banner>{error}</Banner> : !items ? <Skeleton/> : onlineFilter&&(total==null||expired) ?
+      <UnavailableOnlineFilter path={root} query={listQuery} presence={data?.presence} expired={expired}/> :
       <ResponsiveTable label="اشتراک‌ها" icon="layers" columns={["نام کاربری","همکار","محصول","مصرف / سقف حجم","انقضا","مانده روز","وضعیت","جزئیات"]}
-        empty={query?"اشتراکی با این نام کاربری پیدا نشد.":"اشتراکی نیست."} rows={items.map(row=>{
+        empty={onlineFilter?"در این محدوده اشتراک آنلاینی نیست.":query?"اشتراکی با این نام کاربری پیدا نشد.":"اشتراکی نیست."} rows={items.map(row=>{
           const name=<bdi dir="ltr">{row.username}</bdi>;
           const status=badge(row);
           const action=<ActionLink href={root+"/"+row.id+(listQuery?"?"+new URLSearchParams({listQuery}):"")} secondary>جزئیات</ActionLink>;
@@ -69,12 +76,13 @@ function Index() {
           const cap=formatGb(row.traffic_cap_gb);
           const expires=<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>;
           const remaining=formatDays(row.days_left);
-          return {id:row.id,cells:[name,owner,row.product_name,<>{used} / {cap}</>,expires,remaining,<>{status}<SubscriptionConnection presence={row.presence}/></>,action],
+          const rowExpired=expired&&!!row.presence?.valid_until;
+          return {id:row.id,cells:[name,owner,row.product_name,<>{used} / {cap}</>,expires,remaining,<>{status}<SubscriptionConnection presence={row.presence} expired={rowExpired}/></>,action],
             title:name,summary:<><p>{row.product_name} · {remaining} مانده</p><Facts rows={[
-              ["همکار",owner],["مصرف",used],["سقف حجم",cap],["انقضا",expires],["اتصال",presenceLabel(row.presence)],
+              ["همکار",owner],["مصرف",used],["سقف حجم",cap],["انقضا",expires],["اتصال",presenceLabel(row.presence,rowExpired)],
             ]}/></>,aside:status,action};
         })}/>}
-    {!onlineFilter&&total!=null&&total>pageSize&&<nav className="flex items-center gap-2" aria-label="صفحه‌بندی اشتراک‌ها"><Button tone="ghost" disabled={offset===0} onClick={()=>page(Math.max(0,offset-pageSize))}>صفحه قبل</Button><Button tone="ghost" disabled={offset+pageSize>=total} onClick={()=>page(offset+pageSize)}>صفحه بعد</Button></nav>}
+    {total!=null&&!(onlineFilter&&expired)&&(total>pageSize||offset>0)&&<nav className="flex items-center gap-2" aria-label="صفحه‌بندی اشتراک‌ها"><Button tone="ghost" disabled={offset===0} onClick={()=>page(Math.max(0,offset-pageSize))}>صفحه قبل</Button><Button tone="ghost" disabled={offset+pageSize>=total} onClick={()=>page(offset+pageSize)}>صفحه بعد</Button></nav>}
   </div>;
 }
 
@@ -85,6 +93,8 @@ function Detail({ id }: { id:string }) {
   const back=partnerBack??(query?root+"?"+query:root);
   const route=root+"/"+id;
   const [row,setRow]=useState<SubscriptionRow|null>(null);
+  const presence=useDetailPresence(route,row?.presence);
+  const expired=usePresenceExpired(presence);
   const [error,setError]=useState("");
   const [note,setNote]=useState("");
   const [customerNote,setCustomerNote]=useState("");
@@ -140,7 +150,7 @@ function Detail({ id }: { id:string }) {
         <section className="pc-card"><h2 className="pc-section-title">مشخصات اشتراک</h2><Facts rows={[
           ["همکار",<bdi dir="ltr">{row.partner_username||"—"}</bdi>],["محصول",row.product_name||"—"],["پنل",row.panel_name||"—"],["سقف حجم",formatGb(row.traffic_cap_gb)],
           ["تاریخ انقضا",<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>],["زمان باقی‌مانده",formatDays(row.days_left)],
-          ["وضعیت اتصال",presenceLabel(row.presence)],
+          ["وضعیت اتصال",<>{presenceLabel(presence,expired)} <ConnectionTime presence={presence}/></>],
         ]}/></section>
         <section className="pc-card space-y-3"><h2 className="pc-section-title">مصرف ترافیک</h2>
           <UsageMeter usedGb={row.live_error ? null : row.used_gb} capGb={row.traffic_cap_gb} />

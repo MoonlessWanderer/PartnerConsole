@@ -9,9 +9,8 @@ from app.api.deps import current_admin, current_partner
 from app.core.deps import get_db
 from app.core.search import contains_text
 from app.models import PanelOperation, Partner, PartnerProductCredit, Product, Subscription, WalletLedger
-from app.services import reporting
+from app.services import presence, reporting
 from app.services.partner_directory import partner_search
-from app.services.present import unsupported_presence
 
 router = APIRouter()
 
@@ -27,8 +26,16 @@ def role_router(role: str):
     @sub.get("/home-summary")
     def summary(db: Session = Depends(get_db), user=Depends(authenticate)):
         result = reporting.home_summary(db, owner(user))
-        result["presence"] = {**unsupported_presence(), "online_count": None}
+        result["presence"] = presence.summary(db, owner(user), result["subscription_count"])
         return result
+
+    @sub.get("/home-summary/presence")
+    def home_presence(db: Session = Depends(get_db), user=Depends(authenticate)):
+        owner_id = owner(user)
+        query = select(func.count()).select_from(Subscription)
+        if owner_id is not None:
+            query = query.where(Subscription.partner_id == owner_id)
+        return presence.summary(db, owner_id, db.scalar(query) or 0)
 
     @sub.get("/reports")
     def report(db: Session = Depends(get_db), user=Depends(authenticate), partner_id: int | None = None,

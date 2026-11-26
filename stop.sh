@@ -21,6 +21,7 @@ pp_stop_main() {
   pp_stop_one web
   pp_stop_one api
   pp_stop_service partner-ban 225
+  pp_stop_service presence 225
 }
 
 if [[ "${PARTNERCONSOLE_LIBRARY:-}" != "1" ]]; then
