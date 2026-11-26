@@ -275,7 +275,8 @@ def resolve_target(db, partner_id, operation_id, subscription_id, *, actor_id, r
 def issue_sample(db, operation_id):
     rows = db.scalars(select(PartnerBanTarget).where(
         PartnerBanTarget.operation_id == operation_id, PartnerBanTarget.state.in_(("attention", "retry")),
-    ).order_by(PartnerBanTarget.state, PartnerBanTarget.ready_at, PartnerBanTarget.subscription_id).limit(12)).all()
+    ).order_by(PartnerBanTarget.state, PartnerBanTarget.review_ref.is_(None),
+               PartnerBanTarget.ready_at, PartnerBanTarget.subscription_id).limit(12)).all()
     return [{"subscription_id": row.subscription_id, "state": row.state, "reason": row.last_error,
              "review": {"ref": row.review_ref, "observed_at": _iso(row.review_observed_at),
                         "username": row.email.partition("@")[0], "panel_id": row.panel_id,

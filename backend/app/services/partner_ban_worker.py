@@ -37,6 +37,7 @@ RUNNING_STATES = ("discovering", "running", "retry_wait")
 
 MISMATCH = "مالکیت یا نشانی پنل اشتراک با مقصد ثبت‌شده مطابقت ندارد"
 AMBIGUOUS = "منشأ مسدودی در پنل قابل تأیید نیست؛ وضعیت اشتراک را بررسی کنید"
+HISTORICAL_DESTINATION = "مقصد تاریخی پنل قابل تأیید نیست؛ رفع مسدودی این اشتراک مجاز نیست"
 PANEL_DISABLED = "پنل اشتراک غیرفعال است"
 PANEL_ERROR = "خواندن یا تغییر وضعیت اشتراک در پنل ناموفق بود"
 REMOTE_GONE = "کاربر اشتراک در پنل پیدا نشد"
@@ -56,8 +57,8 @@ class TargetIssue(Exception):
 
 
 class ReviewRequired(TargetIssue):
-    def __init__(self, fingerprint, *, can_unban=False):
-        super().__init__(AMBIGUOUS)
+    def __init__(self, fingerprint, *, can_unban=False, reason=AMBIGUOUS):
+        super().__init__(reason)
         self.fingerprint = fingerprint
         self.can_unban = can_unban
 
@@ -391,14 +392,14 @@ class PartnerBanWorker:
             self.legacy_data = None
             job.state = "running"
 
-    def _historical_cutoff(self, db, job, target, panel):
-        """The journal can establish membership and identity, never automatic unban."""
+    def _historical_evidence(self, db, job, target, panel):
+        """Return the account age bound and whether the historical destination is known."""
         if job.source_ban_id is None:
             # An already accepted unban may predate the completed-journal lookup.
             job.source_ban_id = batches.completed_ban(db, job.partner_id, before=job.operation_id)
         operation_id = job.source_ban_id
         if operation_id is None:
-            return None
+            return None, False
         if self.legacy_source is None or self.legacy_source[0] != operation_id:
             source_job = db.get(PartnerBanJob, operation_id)
             self.legacy_source = (operation_id, None, {})
@@ -416,21 +417,21 @@ class PartnerBanWorker:
                         self.legacy_source = (operation_id, old.created_at, members)
         _, cutoff, members = self.legacy_source
         if cutoff is None:
-            return None
+            return None, False
         saved = members.get(target.subscription_id)
         if (saved is None or saved.get("done") is not True or saved.get("foreign") not in (False, None)
                 or saved.get("panel_id") != target.panel_id or saved.get("v2_user_id") != target.user_id
-                or f"{saved.get('username')}@{saved.get('email_domain')}".casefold() != target.email.casefold()
-                or panel.updated_at > cutoff):
+                or f"{saved.get('username')}@{saved.get('email_domain')}".casefold() != target.email.casefold()):
             raise TargetIssue(MISMATCH)
         subscription_created = db.scalar(select(Subscription.created_at).where(
             Subscription.id == target.subscription_id, Subscription.partner_id == job.partner_id,
         ))
         if subscription_created is None:
             raise TargetIssue(MISMATCH)
-        cutoff = min(cutoff, subscription_created)
-        utc_cutoff = cutoff if cutoff.tzinfo is not None else cutoff.replace(tzinfo=timezone.utc)
-        return int(utc_cutoff.timestamp())
+        destination_known = panel.updated_at <= cutoff
+        account_cutoff = min(cutoff, subscription_created)
+        utc_cutoff = account_cutoff if account_cutoff.tzinfo is not None else account_cutoff.replace(tzinfo=timezone.utc)
+        return int(utc_cutoff.timestamp()), destination_known
 
     def _reserve_request(self, db, operation_id, token, origin_key):
         while not self.stop.is_set():
@@ -463,7 +464,7 @@ class PartnerBanWorker:
         target.acknowledged = acknowledged
         db.commit()
 
-    def _perform(self, db, op_id, token, job, target, panel, source, *, cutoff=None, action=None):
+    def _perform(self, db, op_id, token, job, target, panel, source, *, cutoff, destination_known, action):
         origin_key = target.origin_key
         gate = _gate(db, origin_key)
         now = batches.now_ms()
@@ -491,6 +492,13 @@ class PartnerBanWorker:
         remote_epoch = _created_epoch(created) if cutoff is not None else None
         if remote_epoch is not None and remote_epoch > cutoff:
             raise TargetIssue(MISMATCH)
+        if cutoff is not None and not destination_known:
+            # A healthy matching account on the current panel can safely stay
+            # banned. Its state cannot authorize a historical upstream write.
+            if not remote or remote_epoch is None:
+                raise TargetIssue(HISTORICAL_DESTINATION)
+            if action != "keep":
+                raise ReviewRequired(fingerprint, reason=HISTORICAL_DESTINATION)
         if action is not None:
             if (fingerprint != target.review_fingerprint or (not remote and (action == "keep" or not target.sent))
                     or (action == "unban" and (banned or cutoff is None or remote_epoch is None))):
@@ -526,8 +534,11 @@ class PartnerBanWorker:
         try:
             panel = _fresh_panel(db, job, target)
             source = None if job.banned else _owned_source(db, job, target)
-            cutoff = self._historical_cutoff(db, job, target, panel) if not job.banned and source is None else None
-            result = self._perform(db, op_id, token, job, target, panel, source, cutoff=cutoff, action=action)
+            cutoff, destination_known = None, False
+            if not job.banned and source is None:
+                cutoff, destination_known = self._historical_evidence(db, job, target, panel)
+            result = self._perform(db, op_id, token, job, target, panel, source,
+                                   cutoff=cutoff, destination_known=destination_known, action=action)
             if result is None:
                 return job, op
             state, remote_holds = result
@@ -580,7 +591,7 @@ class PartnerBanWorker:
             else:
                 sub = db.get(Subscription, target.subscription_id)
                 if target.initial_remote_banned is None:
-                    target.initial_remote_banned = job.banned
+                    target.initial_remote_banned = state == "preserved" or job.banned
                 sub.banned = job.banned or state == "preserved"
                 sub.blocked_by_partner_ban = bool(state != "preserved" and job.banned and target.acknowledged)
                 sub.updated_at = utcnow()
@@ -591,6 +602,8 @@ class PartnerBanWorker:
             decision.settled_at = utcnow()
             _clear_review(target)
         if observation is not None:
+            if target.initial_remote_banned is None:
+                target.initial_remote_banned = True
             target.review_ref = uuid4().hex
             target.review_fingerprint = observation.fingerprint
             target.review_observed_at = utcnow()

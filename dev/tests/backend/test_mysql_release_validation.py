@@ -56,7 +56,7 @@ from local_http import BACKEND, local_server
 from test_billing import NOW, PanelSim, gateway, jalali, seed, sim  # noqa: F401  (sim is a fixture)
 from test_mysql_compatibility import migration_config, migration_head
 from test_mysql_integration import isolated_mysql_url
-from test_partner_ban_legacy_review import old_ban_checkout, run_upgrade_review_case  # noqa: F401
+from test_partner_ban_legacy_review import LEGACY_CASES, old_ban_checkout, run_upgrade_review_case  # noqa: F401
 from test_stage35 import setup  # noqa: F401  (fixture)
 from test_stage6_http import ADMIN, PASSWORD, deletion_panel, login  # noqa: F401  (deletion_panel is a fixture)
 
@@ -64,7 +64,7 @@ HEAD = migration_head()
 _serial = itertools.count(1)
 
 
-@pytest.mark.parametrize("method", ("completed", "pending_ban", "pending_unban"))
+@pytest.mark.parametrize("method", LEGACY_CASES)
 def test_b78_mysql_upgrade_and_safe_target_decision(old_ban_checkout, new_schema, tmp_path, monkeypatch, method):
     run_upgrade_review_case(old_ban_checkout, new_schema(revision=None), method, tmp_path, monkeypatch)
 

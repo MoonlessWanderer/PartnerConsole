@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -20,8 +21,9 @@ from app.core.config import settings
 from app.core.database import make_engine
 from app.core.errors import AppError
 from app.main import app_error_handler
-from app.models import (AdminUser, PanelOperation, Partner, PartnerBanDecision, PartnerBanJob, PartnerProductCredit,
-                        Subscription, WalletLedger)
+from app.models import (AdminUser, Panel, PanelOperation, Partner, PartnerBanDecision, PartnerBanJob, PartnerBanTarget,
+                        PartnerProductCredit, Subscription, WalletLedger)
+from app.services import partner_ban as batches
 from app.services import partner_ban_worker as worker_module
 from app.services.partner_ban_worker import PartnerBanWorker
 from partner_ban_fixtures import drive_partner_ban
@@ -29,6 +31,7 @@ from test_billing import PanelSim, gateway
 from test_mysql_compatibility import migration_config, migration_head
 
 OLD = "b78ce142d74cd249d340edcb7a3ef04b134403fe"
+LEGACY_CASES = ("completed", "pending_ban", "pending_unban", "panel_refreshed")
 
 
 @pytest.fixture(scope="module")
@@ -62,6 +65,7 @@ def _app_with_fixture_admin(sessions):
     def fixture_db():
         with sessions() as db:
             yield db
+            db.commit()
 
     app.dependency_overrides[admin.get_db] = fixture_db
     app.dependency_overrides[admin.current_admin] = lambda: AdminUser(id=1)
@@ -145,6 +149,18 @@ def run_upgrade_review_case(old_checkout, url, method, tmp_path, monkeypatch):
                 decision(old_ids[-1], ids[1], "keep")
                 assert view()["job"]["state"] == "completed"
 
+            if method == "panel_refreshed":
+                # A real product health check touches metadata without moving the panel.
+                with sessions() as db:
+                    panel_id = db.get(Subscription, ids[0]).product.panel_id
+                monkeypatch.setattr(admin, "client_for_panel", lambda _: gateway(sim))
+                health = http.post(f"/api/admin/panels/{panel_id}/test")
+                assert health.status_code == 200 and health.json()["ok"]
+                with sessions() as db:
+                    assert db.get(Panel, panel_id).updated_at > db.get(PanelOperation, old_ids[0]).created_at
+                original_user = sim.users[3].copy()
+                sim.users[3].update(created_at=int(datetime.now(timezone.utc).timestamp()) + 60, uuid="recreated")
+
             job_id = request("unban")
             if method == "pending_unban":
                 assert job_id == old_ids[-1]
@@ -161,14 +177,34 @@ def run_upgrade_review_case(old_checkout, url, method, tmp_path, monkeypatch):
             elif method == "pending_ban":
                 assert status["job"]["attention"] == 1
                 decision(job_id, ids[0], "unban")
-            if method != "pending_ban":
+            elif method == "panel_refreshed":
+                issues = {item["subscription_id"]: item for item in status["job"]["issues"]}
+                assert status["job"]["attention"] == 3
+                assert issues[ids[2]]["review"] is None and issues[ids[2]]["reason"] == worker_module.MISMATCH
+                for sub_id in ids[:2]:
+                    review = issues[sub_id]["review"]
+                    assert review and not review["can_unban"]
+                    assert issues[sub_id]["reason"] == worker_module.HISTORICAL_DESTINATION
+                    denied = http.post(f"{base}/ban-job/{job_id}/targets/{sub_id}/resolve",
+                                       json={"review_ref": review["ref"], "action": "unban", "note": "Check safe denial"})
+                    assert denied.status_code == 409
+                    decision(job_id, sub_id, "keep")
+                assert view()["banned"] is True and len(sim.updates) == before
+                sim.users[3] = original_user
+                assert http.post(f"{base}/ban-job/{job_id}/retry").status_code == 202
+                drive()
+                decision(job_id, ids[2], "keep")
+            if method in ("completed", "pending_unban"):
                 decision(job_id, ids[1], "keep")
                 decision(job_id, ids[2], "unban")
             final = view()
             assert final["job"]["id"] == job_id and final["job"]["state"] == "completed" and not final["banned"]
-            assert [row["banned"] for row in sim.users.values()] == [0, 1, 0, 1]
-            expected_writes = [3, 1] if method == "pending_ban" else [3] if method == "pending_unban" else [1, 3]
-            assert [row["id"] for row in sim.updates[before:]] == expected_writes
+            expected_closed = [1, 1, 1, 1] if method == "panel_refreshed" else [0, 1, 0, 1]
+            assert [row["banned"] for row in sim.users.values()] == expected_closed
+            expected_writes = {"completed": [1, 3], "pending_ban": [3, 1], "pending_unban": [3], "panel_refreshed": []}
+            assert [row["id"] for row in sim.updates[before:]] == expected_writes[method]
+            if method == "panel_refreshed":
+                assert final["job"]["preserved"] == 3 and final["job"]["applied"] == 0
             assert {key: tuple(user[field] for field in identity_fields) for key, user in sim.users.items()} == previous_remote
         with sessions() as db:
             assert db.scalar(text("SELECT version_num FROM alembic_version")) == migration_head()
@@ -179,16 +215,30 @@ def run_upgrade_review_case(old_checkout, url, method, tmp_path, monkeypatch):
             credits = db.scalars(select(PartnerProductCredit).order_by(PartnerProductCredit.id)).all()
             assert [[row.id, row.partner_id, row.product_id, str(row.credit_gb), row.credit_days]
                     for row in credits] == old["credits"]
-            assert [db.get(Subscription, sub_id).banned for sub_id in ids] == [False, True, False, True]
+            assert [db.get(Subscription, sub_id).banned for sub_id in ids] == [bool(value) for value in expected_closed]
             assert all(not db.get(Subscription, sub_id).blocked_by_partner_ban for sub_id in ids)
             for operation_id, recorded in old["old_jobs"].items():
                 assert db.get(PanelOperation, int(operation_id)).payload == recorded["payload"]
             assert db.get(PartnerBanJob, job_id).source_ban_id == old_ids[0]
+            if method != "pending_ban":
+                assert db.get(PartnerBanTarget, (job_id, ids[1])).initial_remote_banned is True
+            if method == "panel_refreshed":
+                decisions = db.scalars(select(PartnerBanDecision).where(PartnerBanDecision.operation_id == job_id)).all()
+                assert len(decisions) == 3 and all(row.outcome == "preserved" for row in decisions)
+                assert all(db.get(PartnerBanTarget, (job_id, sub_id)).initial_remote_banned is True for sub_id in ids[:3])
+
+                start_id = max(ids) + 1
+                for sub_id in range(start_id, start_id + 13):
+                    db.add(PartnerBanTarget(operation_id=job_id, subscription_id=sub_id, panel_id=0, user_id=0,
+                                            email="", origin_key="", destination="", initial_local_banned=False,
+                                            state="attention", review_ref="e" * 32 if sub_id == start_id + 12 else None))
+                db.flush()
+                assert batches.issue_sample(db, job_id)[0]["subscription_id"] == start_id + 12
     finally:
         engine.dispose()
 
 
-@pytest.mark.parametrize("method", ("completed", "pending_ban", "pending_unban"))
+@pytest.mark.parametrize("method", LEGACY_CASES)
 def test_b78_sqlite_upgrade_and_safe_target_decision(old_ban_checkout, tmp_path, monkeypatch, method):
     url = f"sqlite:///{(tmp_path / 'legacy-before-upgrade.db').as_posix()}"
     run_upgrade_review_case(old_ban_checkout, url, method, tmp_path, monkeypatch)
