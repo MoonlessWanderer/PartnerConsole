@@ -1347,3 +1347,7 @@ def test_mysql_legacy_blocking_preserves_checkpoints_across_upgrade(new_schema, 
         command.upgrade(migration_config(), "head")
         command.upgrade(migration_config(), "head")
     exercise_legacy_checkpoint(fixture, monkeypatch)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(settings, "database_url", url)
+        with pytest.raises(RuntimeError, match="must be preserved"):
+            command.downgrade(migration_config(), "0009_account_notices")

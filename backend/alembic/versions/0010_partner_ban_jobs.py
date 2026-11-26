@@ -1,7 +1,7 @@
 """Persist independent partner ban jobs and target checkpoints."""
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 
 from app.core.db_types import MYSQL_TABLE_OPTIONS, utc_datetime
 
@@ -76,6 +76,8 @@ def upgrade():
 
 
 def downgrade():
+    if context.is_offline_mode():
+        raise RuntimeError("Offline downgrade cannot verify the partner ban job history.")
     bind = op.get_bind()
     if bind.scalar(sa.text("SELECT 1 FROM partner_ban_jobs LIMIT 1")) is not None:
         raise RuntimeError("Partner ban job history must be preserved. Restore a compatible backup.")

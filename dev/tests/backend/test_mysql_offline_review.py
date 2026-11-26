@@ -89,11 +89,16 @@ def test_mysql_migration_indexes_match_model_indexes(monkeypatch):
 
 
 def test_mysql_full_downgrade_compiles_with_matching_index_names(monkeypatch):
-    sql = mysql_script(monkeypatch, 'head:base', downgrade=True)
+    sql = mysql_script(monkeypatch, '0009_account_notices:base', downgrade=True)
     assert 'DROP INDEX uq_panel_op_pending_create_mysql ON panel_operations' in sql
     assert 'DROP INDEX uq_panel_op_pending_sub_mysql ON panel_operations' in sql
     assert 'DROP TABLE login_throttles' in sql and 'DROP TABLE revoked_tokens' in sql
     assert sql.index('DROP TABLE panel_operations') < sql.index('DROP TABLE subscriptions')
+
+
+def test_mysql_offline_downgrade_requires_job_history_verification(monkeypatch):
+    with pytest.raises(RuntimeError, match="Offline downgrade cannot verify"):
+        mysql_script(monkeypatch, 'head:0009_account_notices', downgrade=True)
 
 
 def test_mysql_revision_four_to_head_only_adds_security_state(monkeypatch):

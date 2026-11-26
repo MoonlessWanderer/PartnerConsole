@@ -130,7 +130,7 @@ class V2BoardClient:
             # Never decompress attacker-controlled content before enforcing the
             # bound. Panels/proxies must honor Accept-Encoding: identity.
             chunks = (response.content,) if response.is_stream_consumed else response.iter_raw(
-                chunk_size=4096 if guard is not None else 65536,
+                chunk_size=None if guard is not None else 65536,
             )
             for chunk in chunks:
                 if guard is not None and time.monotonic() - started > 25:

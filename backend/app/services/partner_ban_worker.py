@@ -487,6 +487,8 @@ class PartnerBanWorker:
                 state, reason = "attention", str(exc)
             else:
                 sub = db.get(Subscription, target.subscription_id)
+                if target.initial_remote_banned is None:
+                    target.initial_remote_banned = job.banned
                 sub.banned = job.banned
                 sub.blocked_by_partner_ban = bool(job.banned and target.acknowledged)
                 sub.updated_at = utcnow()

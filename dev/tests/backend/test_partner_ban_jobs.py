@@ -1,7 +1,9 @@
 """Persistent blocking checks for schema upgrade and multi-worker operation."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from threading import Event
 
 import httpx
 import pytest
@@ -106,6 +108,14 @@ def test_sqlite_upgrade_preserves_legacy_blocking_checkpoints(tmp_path, monkeypa
         engine.dispose()
 
 
+def test_sqlite_empty_job_history_allows_online_downgrade(tmp_path, monkeypatch):
+    url = f"sqlite:///{(tmp_path / 'empty-history.db').as_posix()}"
+    monkeypatch.setattr(settings, "database_url", url)
+    command.upgrade(migration_config(), "head")
+    command.downgrade(migration_config(), "0009_account_notices")
+    command.upgrade(migration_config(), "head")
+
+
 def test_retry_after_is_persisted_and_other_worker_cannot_bypass_it(setup, monkeypatch):
     sessions, sim, owner_id, ids, balance, _path = setup
     original = sim.handler
@@ -138,6 +148,61 @@ def test_retry_after_is_persisted_and_other_worker_cannot_bypass_it(setup, monke
         assert job["id"] == result["job_id"] and job["state"] == "completed" and job["applied"] == 2
         assert len(captures) == 3
         assert db.get(Partner, owner_id).balance_toman == balance
+
+
+def test_two_workers_share_one_live_request_per_panel_origin(setup, monkeypatch):
+    sessions, sim, owner_id, ids, _balance, _path = setup
+    original = sim.handler
+    entered, release = Event(), Event()
+    upstream = []
+
+    def slow(request):
+        if request.url.path.endswith("/user/getUserInfoById"):
+            upstream.append(int(request.url.params["id"]))
+            if len(upstream) == 1:
+                entered.set()
+                assert release.wait(5)
+        return original(request)
+
+    with sessions() as db, gateway(sim) as client:
+        first = db.get(Partner, owner_id)
+        second = Partner(username="second_worker_scope", password_hash=first.password_hash, balance_toman=100_000)
+        db.add(second)
+        db.flush()
+        product_id = db.get(Subscription, ids[0]).product_id
+        second_id = second.id
+        create_subscription(
+            db, partner_id=second_id, product_id=product_id, username="second_owner_target",
+            traffic_cap_gb=5, end_date=jalali(date(2026, 6, 20)), note=None,
+            actor=Actor("partner", second_id), gateway=client, now=NOW,
+        )
+        for owner in (owner_id, second_id):
+            batches.accept(db, partner_id=owner, banned=True, actor=Actor("admin", 1))
+
+    sim.handler = slow
+    advance = worker_clock(monkeypatch)
+
+    def work():
+        with sessions() as db:
+            drive_partner_ban(db, lambda _: gateway(sim))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_worker = pool.submit(work)
+        try:
+            assert entered.wait(5)
+            pool.submit(work).result(timeout=4)
+            assert len(upstream) == 1
+            with sessions() as db:
+                assert batches.status_for_partner(db, second_id)["job"]["state"] == "retry_wait"
+        finally:
+            release.set()
+        first_worker.result(timeout=5)
+    advance(100)
+    work()
+    with sessions() as db:
+        assert batches.status_for_partner(db, owner_id)["job"]["applied"] == 2
+        assert batches.status_for_partner(db, second_id)["job"]["applied"] == 1
+        assert sorted(upstream) == [1, 2, 3]
 
 
 def test_upstream_independent_ban_with_outdated_local_flag_stays_independent(setup):
