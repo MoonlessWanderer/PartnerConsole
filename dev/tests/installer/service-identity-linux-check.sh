@@ -202,7 +202,7 @@ kill "$foreign"; wait "$foreign" || true; foreign=''
 pp_clear_service_identity api
 
 # Exercise the actual Update entry point using a verified-tree fixture and
-# real restart. Installation/SQL/package work is outside this process test.
+# real stop and start. Installation/SQL/package work is outside this process test.
 fetch_release_package() {
   local incoming="$APP_ROOT/.release/incoming"
   mkdir -p "$incoming/scripts"
@@ -212,7 +212,13 @@ release_already_current() { return 1; }
 reject_local_changes() { :; }
 ensure_user() { :; }
 install_deps() { :; }
+backup_app() {
+  expect_state 1 'Update stopped the workers before backup'
+  echo backup >> "$work/update-events"
+}
 deploy_fetched() {
+  [[ "$2" == upgrade ]] || fail 'Update did not request a database migration'
+  [[ "$(tail -n 1 "$work/update-events")" == backup ]] || fail 'Update reached deployment without a backup'
   echo deploy >> "$work/update-events"
   cp "$PP_ROOT/.release/incoming/scripts/common.sh" "$PP_ROOT/scripts/common.sh"
 }

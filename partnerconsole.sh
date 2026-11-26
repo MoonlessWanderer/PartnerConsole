@@ -981,7 +981,7 @@ rollback_failed_release() {
 }
 
 deploy_fetched() {
-  local commit="$1" previous failed
+  local commit="$1" database_action="${2:-}" previous failed
   previous="$(current_commit || true)"
   reject_local_changes "$previous" "$commit"
   snapshot_release "$APP_ROOT/.release/previous" || die "Could not record the current code. No file was changed. The database was not changed."
@@ -1007,6 +1007,11 @@ deploy_fetched() {
     else
       die "The code update failed. The previous code and directory access were restored, but dependencies could not be rebuilt. The database was not rolled back."
     fi
+  fi
+  if [[ "$database_action" == upgrade ]]; then
+    log "Migrating the existing database before starting the updated application."
+    PP_ROOT="$APP_ROOT" run_app scripts/bootstrap.sh --confirm-database --existing-admin ||
+      die "Database migration failed. The application remains stopped. Check the database and recover with the compatible previous runtime and backup before retrying Update."
   fi
   # A visible release marker must identify files that are ready to resume.
   record_applied_files || die "Could not record the installed file fingerprints."
@@ -1241,10 +1246,17 @@ update_app() {
   [[ "$service_state" -lt 2 ]] || die "Cannot verify the application processes and ports. Update stopped."
   ensure_user
   install_deps
-  deploy_fetched "$commit"
+  if [[ "$service_state" == 0 ]]; then
+    PP_ROOT="$APP_ROOT" stop_app || die "Could not stop the application before Update."
+  fi
+  (
+    unset DATABASE_URL
+    PP_ROOT="$APP_ROOT" backup_app
+  ) || die "Database backup failed. Update stopped before replacing the release or migrating the database."
+  deploy_fetched "$commit" upgrade
   install_launcher
   if [[ "$service_state" == 0 ]]; then
-    restart_app || die "The update is installed, but the application restart failed."
+    PP_ROOT="$APP_ROOT" start_app || die "The update is installed, but the application could not start."
   fi
   log "Update finished on tag ${RELEASE_TAG}. Configuration and database data were kept."
 }

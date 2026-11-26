@@ -62,6 +62,27 @@ def test_two_bootstrap_invocations_create_only_one_admin(release_db, monkeypatch
     bootstrap.require_database_ready()
 
 
+@pytest.mark.parametrize("has_admin", [False, True])
+def test_update_bootstrap_requires_and_preserves_existing_admin(release_db, has_admin):
+    _, sessions = release_db
+    old_revision = "0005_security_state"
+    bootstrap.command.upgrade(bootstrap._alembic_config(), old_revision)
+    if not has_admin:
+        with pytest.raises(RuntimeError, match="existing administrator"):
+            bootstrap.initialize_database(existing_admin=True)
+        with bootstrap.engine.connect() as connection:
+            assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == old_revision
+        return
+
+    bootstrap.seed_admin()
+    with sessions() as db:
+        before = db.scalars(select(AdminUser)).one().password_hash
+    bootstrap.initialize_database(existing_admin=True)
+    bootstrap.require_database_ready()
+    with sessions() as db:
+        assert db.scalars(select(AdminUser)).one().password_hash == before
+
+
 def test_failed_migration_leaves_old_sqlite_revision_and_never_seeds(release_db, monkeypatch):
     _, sessions = release_db
     config = bootstrap._alembic_config()
