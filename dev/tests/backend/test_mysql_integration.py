@@ -25,7 +25,7 @@ from app.core.database import make_engine
 from app.core.errors import AppError
 from app.core.security import _reserve_bucket, create_token, decode_token, revoke_token
 from app.models import LoginThrottle, PanelOperation, Partner, PartnerProductCredit, Subscription, WalletLedger, RevokedToken
-from app.services import money_sync
+from app.services import money_sync, reporting
 from app.services.subscriptions import Actor, create_subscription, increase_subscription, set_partner_ban, update_note
 from test_billing import seed, gateway, PanelSim, NOW, jalali
 from test_mysql_compatibility import migration_config
@@ -325,3 +325,33 @@ def test_mysql_live_timeline_after_delete(mysql_engine, tmp_path, deletion_panel
     env = api_env(tmp_path, deletion_panel[0])
     env['DATABASE_URL'] = os.environ['PARTNERPANEL_MYSQL_TEST_URL']
     run_subscription_timeline_lifecycle(tmp_path, deletion_panel, env, mysql_engine, reuses_id=False)
+
+
+def test_mysql_reports_aggregate_json_with_connection_collation(mysql_engine):
+    pid, product_id = seeded(mysql_engine)
+    journal = [
+        ("create", json.dumps({"charge": {"toman": 90, "gb_from_credit": "2.5", "days_from_credit": 3}})),
+        ("increase", json.dumps({"charge": {"toman": None, "gb_from_credit": "0", "days_from_credit": 0}})),
+        ("reset_traffic", json.dumps({"cost": 5})),
+        ("create", "invalid historical payload"),
+        ("delete", json.dumps({"gb_back": "1.25", "days_back": 3})),
+    ]
+    with sessionmaker(bind=mysql_engine)() as db:
+        db.add_all(
+            PanelOperation(partner_id=pid, product_id=product_id, username="report_fixture",
+                           kind=kind, status="completed", payload=payload)
+            for kind, payload in journal
+        )
+        db.flush()
+        for admin in (False, True):
+            result = reporting.report(db, pid, product_id, None, None, 10, 0, admin=admin)
+            metrics = result["metrics"]
+            assert metrics["orders"] == 4
+            assert Decimal(metrics["toman"]) == 95
+            assert Decimal(metrics["credit_gb"]) == Decimal("2.5")
+            assert Decimal(metrics["refund_gb"]) == Decimal("1.25")
+            assert metrics["missing_details"] == 2
+            assert result["total"] == 5
+            assert Decimal(result["products"][0]["toman"]) == 95
+            if admin:
+                assert Decimal(result["partners"][0]["toman"]) == 95

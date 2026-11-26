@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import settings
+from app.core.db_types import MYSQL_TABLE_OPTIONS
 from app.core.errors import AppError
 from app.core.timeutil import (
     TZ, end_of_day_ts, format_datetime_jalali, format_jalali_date, format_jalali_ts,
@@ -49,7 +50,8 @@ def _json_number(db: Session, path: str):
     safe_payload = case((func.json_valid(PanelOperation.payload) == 1, PanelOperation.payload), else_=literal("{}"))
     raw = func.json_extract(safe_payload, path)
     if db.get_bind().dialect.name == "mysql":
-        raw = func.json_unquote(raw)
+        # JSON_UNQUOTE returns utf8mb4_bin, unlike the report's bound literals.
+        raw = func.json_unquote(raw).collate(MYSQL_TABLE_OPTIONS["mysql_collate"])
     return cast(func.nullif(raw, "null"), Numeric(24, 6))
 
 

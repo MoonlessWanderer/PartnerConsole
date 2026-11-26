@@ -81,7 +81,13 @@ export async function logoutSession(role: "admin" | "partner", token: string): P
 }
 
 export async function api<T>(path: string, options: { method?: string; body?: unknown; reviewSession?: string | null } = {}): Promise<T> {
-  const token = typeof window === "undefined" ? null : localStorage.getItem("pp_token");
+  const token = sessionToken();
+  const requestedRole = path.split("/", 2)[1];
+  const isLogin = path.includes("/auth/login");
+  const wrongRole = () => !!token && (requestedRole === "admin" || requestedRole === "partner") && sessionRole() !== requestedRole;
+  if (!isLogin && wrongRole()) {
+    throw new ApiError("نشست تغییر کرده است. دوباره وارد صفحه شوید.", 409);
+  }
   if (options.reviewSession !== undefined && options.reviewSession !== token) {
     throw new ApiError("نشست تغییر کرده است. صفحه را دوباره باز کنید.", 409);
   }
@@ -94,8 +100,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   }, async (response) => {
-    const isLogin = path.includes("/auth/login");
-    if (response.status === 401 && token && !isLogin && sessionToken() === token) {
+    if (response.status === 401 && token && !isLogin && sessionToken() === token && !wrongRole()) {
       const role = localStorage.getItem("pp_role");
       clearSession();
       const stored = sessionStorage.getItem("pp_admin_entry");
@@ -103,7 +108,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
       window.location.href = role === "admin" && adminEntry ? adminEntry : "/";
     }
     const data = await response.json().catch(() => null);
-    if (!isLogin && response.status !== 401 && sessionToken() !== token) {
+    if (!isLogin && response.status !== 401 && (sessionToken() !== token || wrongRole())) {
       throw new ApiError("نشست تغییر کرده است. دوباره وارد صفحه شوید.", 409);
     }
     if (!response.ok) {

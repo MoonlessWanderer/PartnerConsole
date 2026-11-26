@@ -120,6 +120,26 @@ function assertReplacementSession(f) {
   assert.equal(f.nodes(f.render(), node => node.type === "Banner").length, 0);
 }
 
+test("a previous role tab cannot send the replacement role token", async () => {
+  const f = fixture(async () => assert.fail("the old role tab must not make a request"));
+  f.api.saveSession("new-admin-token", "admin", "new_admin");
+  await assert.rejects(f.api.api("/partner/me"), error => error.status === 409);
+  assert.equal(f.api.sessionToken(), "new-admin-token");
+  assert.deepEqual(f.redirects, []);
+});
+
+test("a cross-tab role change prevents a 401 from clearing the installed token", async () => {
+  let resolve;
+  const f = fixture(() => new Promise(done => { resolve = done; }));
+  f.storage.set("pp_token", "new-admin-token");
+  const oldRequest = f.api.api("/partner/me");
+  f.storage.set("pp_role", "admin");
+  resolve({ ok: false, status: 401, json: async () => ({ detail: "invalid" }) });
+  await assert.rejects(oldRequest, error => error.status === 401);
+  assert.equal(f.api.sessionToken(), "new-admin-token");
+  assert.deepEqual(f.redirects, []);
+});
+
 for (const outcome of [200, 401, 403, 500, "network", "timeout"]) {
   test(`a delayed logout ${outcome} cannot affect the replacement account`, async () => {
     let resolve, reject, expire, signal;
@@ -243,6 +263,7 @@ test("deadline includes response body and makes logout retryable without clearin
 });
 
 function mountPartnerPage(f, pathname) {
+  f.api.saveSession("synthetic-admin-token", "admin", "admin_fixture");
   const pendingEffects = [];
   f.modules["next/navigation"] = { usePathname: () => pathname, useParams: () => ({ id: pathname.split("/")[3] }),
     useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push() {} }) };
