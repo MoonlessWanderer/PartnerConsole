@@ -18,6 +18,7 @@ const logoutUrl = `${api}/api/partner/auth/logout`;
 const newPartner = "review_logout_replacement";
 const newPassword = randomBytes(24).toString("base64url");
 const draftName = "logout_race_draft";
+const { chooseOrderDays } = require("./calendar-fixture.cjs");
 const exact = (page, name) => page.getByRole("button", { name, exact: true });
 
 async function request(endpoint, { token, body } = {}) {
@@ -108,7 +109,7 @@ async function run() {
     const [preview] = await Promise.all([
       other.waitForResponse(response =>
         response.url() === `${api}/api/partner/subscriptions/quote` && response.request().method() === "POST"),
-      exact(other, "۳۱ روز").click(),
+      chooseOrderDays(other, 31),
     ]);
     assert.equal(preview.status(), 200);
     const quote = await preview.json();

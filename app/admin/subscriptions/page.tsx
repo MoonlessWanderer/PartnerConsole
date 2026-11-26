@@ -5,6 +5,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ActivityTimeline } from "@/components/FinancialActivity";
 import { SubscriptionFilters, subscriptionQuery } from "@/components/SubscriptionFilters";
 import { api } from "@/lib/api";
+import { partnerSubscriptionReturn } from "@/lib/partner-context";
 import { STATUS_LABEL, formatDate, formatDays, formatGb, formatInt } from "@/lib/format";
 import type { SubscriptionRow } from "@/lib/types";
 import { Skeleton, Badge, Banner, Button, inputClass } from "@/components/ui";
@@ -60,8 +61,15 @@ function Index() {
           const name=<bdi dir="ltr">{row.username}</bdi>;
           const status=badge(row);
           const action=<ActionLink href={root+"/"+row.id+(listQuery?"?"+new URLSearchParams({listQuery}):"")} secondary>جزئیات</ActionLink>;
-          return {id:row.id,cells:[name,<bdi dir="ltr">{row.partner_username}</bdi>,row.product_name,<>{row.used_gb==null?"نامشخص":formatGb(row.used_gb)} / {formatGb(row.traffic_cap_gb)}</>,<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>,formatDays(row.days_left),status,action],
-            title:name,summary:<>{row.product_name} · {formatDays(row.days_left)}</>,aside:status,action};
+          const owner=<bdi dir="ltr">{row.partner_username}</bdi>;
+          const used=row.used_gb==null?"نامشخص":formatGb(row.used_gb);
+          const cap=formatGb(row.traffic_cap_gb);
+          const expires=<bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi>;
+          const remaining=formatDays(row.days_left);
+          return {id:row.id,cells:[name,owner,row.product_name,<>{used} / {cap}</>,expires,remaining,status,action],
+            title:name,summary:<><p>{row.product_name} · {remaining} مانده</p><Facts rows={[
+              ["همکار",owner],["مصرف",used],["سقف حجم",cap],["انقضا",expires],
+            ]}/></>,aside:status,action};
         })}/>}
     {total!=null&&total>pageSize&&<nav className="flex items-center gap-2" aria-label="صفحه‌بندی اشتراک‌ها"><Button tone="ghost" disabled={offset===0} onClick={()=>page(Math.max(0,offset-pageSize))}>صفحه قبل</Button><Button tone="ghost" disabled={offset+pageSize>=total} onClick={()=>page(offset+pageSize)}>صفحه بعد</Button></nav>}
   </div>;
@@ -70,8 +78,8 @@ function Index() {
 function Detail({ id }: { id:string }) {
   const params=useSearchParams();
   const query=subscriptionQuery(new URLSearchParams(params.get("listQuery")||params.toString()),true).toString();
-  const fromPartner=params.get("from_partner");
-  const back=fromPartner&&/^\d+$/.test(fromPartner)?`/admin/partners/${fromPartner}?${new URLSearchParams({tab:"subscriptions",sub_q:params.get("sub_q")||"",sub_page:params.get("sub_page")||""})}`:query?root+"?"+query:root;
+  const partnerBack=partnerSubscriptionReturn(params);
+  const back=partnerBack??(query?root+"?"+query:root);
   const route=root+"/"+id;
   const [row,setRow]=useState<SubscriptionRow|null>(null);
   const [error,setError]=useState("");
@@ -81,6 +89,7 @@ function Detail({ id }: { id:string }) {
   const [copied,setCopied]=useState("");
   const [confirm,setConfirm]=useState(false);
   const [pending,setPending]=useState(false);
+  const [timelineVersion,setTimelineVersion]=useState(0);
   const inFlight=useRef(false);
   useEffect(()=>{
     let active=true;
@@ -94,6 +103,7 @@ function Detail({ id }: { id:string }) {
     try {
       await api(route+(row.banned?"/unban":"/ban"),{method:"POST"});
       setConfirm(false);setNote("وضعیت دسترسی اشتراک تغییر کرد.");
+      setTimelineVersion(version=>version+1);
       try { setRow(await api<SubscriptionRow>(route)); }
       catch { setError("وضعیت تغییر کرد، اما بارگیری مجدد اشتراک ممکن نشد."); }
     } catch(err) { setError(err instanceof Error?err.message:"تغییر مسدودی ناموفق بود"); }
@@ -118,7 +128,7 @@ function Detail({ id }: { id:string }) {
   const cap=nonnegativeGb(row?.traffic_cap_gb);
   const used=row?.live_error?null:nonnegativeGb(row?.used_gb);
   return <div className="space-y-4">
-    <PageHead title="جزئیات اشتراک" back={{href:back,label:fromPartner?"همکار":"اشتراک‌ها"}}/>
+    <PageHead title="جزئیات اشتراک" back={{href:back,label:partnerBack?"همکار":"اشتراک‌ها"}}/>
     {error&&!confirm&&<Banner>{error}</Banner>}
     {note&&<Banner tone="ok">{note}</Banner>}
     {!row ? !error&&<Skeleton/> : <>
@@ -144,7 +154,7 @@ function Detail({ id }: { id:string }) {
         <Button tone={row.banned?"primary":"danger"} onClick={()=>setConfirm(true)}>{action}</Button>
       </section>
       <section className="pc-card space-y-3"><h2 className="pc-section-title">یادداشت مشتری</h2>{editNote?<><textarea className={inputClass+" w-full"} rows={3} maxLength={2000} value={customerNote} onChange={e=>setCustomerNote(e.target.value)} disabled={pending}/><Button disabled={pending} onClick={saveCustomerNote}>ذخیره یادداشت</Button><Button tone="ghost" disabled={pending} onClick={()=>{setCustomerNote(row.note||"");setEditNote(false);}}>انصراف</Button></>:<><p>{row.note||"یادداشتی ثبت نشده است."}</p><Button tone="ghost" onClick={()=>setEditNote(true)}>ویرایش یادداشت</Button></>}</section>
-      <ActivityTimeline scope="admin" subscriptionId={row.id}/>
+      <ActivityTimeline scope="admin" subscriptionId={row.id} refreshVersion={timelineVersion}/>
       {confirm&&<Modal title={action} error={error} onClose={()=>{if(!pending)setConfirm(false);}}>
         <Banner tone="warn">{warning}</Banner>
         <div className="mt-4 flex gap-2"><Button disabled={pending} tone={row.banned?"primary":"danger"} onClick={changeAccess}>{pending?"در حال ثبت…":action}</Button>

@@ -16,6 +16,7 @@ export type Quote = {
   gb_refund: string;
   days_refund: number;
   used_gb: string | null;
+  used_bytes?: number | null;
   balance_toman: number;
   credit_gb: string;
   credit_days: number;
@@ -27,6 +28,7 @@ export type Quote = {
   before_end_jalali?: string | null;
   after_end_jalali?: string | null;
   remaining_after_gb?: string | null;
+  remaining_after_bytes?: number | null;
   remaining_after_days?: number | null;
   usage_read_at?: string | null;
 };

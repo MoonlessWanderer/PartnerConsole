@@ -11,7 +11,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
-from app.core.database import SessionLocal, engine
+from app.core.database import SessionLocal, write_engine as engine
 from app.core.security import hash_password, verify_password
 from app.models import AdminUser
 
@@ -108,7 +108,7 @@ def initialize_database(*, existing_admin: bool = False) -> None:
                 if not locked:
                     raise RuntimeError("Another database bootstrap is running or the MySQL lock is unavailable")
                 connection.commit()
-            # The SQLite engine uses BEGIN IMMEDIATE to serialize peer
+            # The SQLite writer uses BEGIN IMMEDIATE to serialize peer
             # invocations before either one inspects the Alembic revision.
             with connection.begin():
                 if existing_admin:

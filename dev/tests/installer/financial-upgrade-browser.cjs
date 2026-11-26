@@ -14,6 +14,7 @@ const panel = "http://127.0.0.1:18788";
 const password = crypto.randomBytes(24).toString("base64url");
 const route = "/api/partner/subscriptions";
 const purchasePage = "/partner/subscriptions/new";
+const { chooseOrderDays } = require("../frontend/calendar-fixture.cjs");
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 
 async function request(base, endpoint, { body, token, method = body === undefined ? "GET" : "POST" } = {}) {
@@ -56,11 +57,14 @@ async function reviewPurchase(page, username, productId) {
   await product.selectOption(String(productId));
   await page.getByRole("textbox", { name: /^نام کاربری(?: \(a-z، عدد، _\))?$/u }).fill(username);
   await page.getByLabel("حجم (گیگ)", { exact: true }).fill("2");
-  return review(page, page, /^\+?۳۱ روز$/u);
+  const legacyShortcut = button(page, /^\+?۳۱ روز$/u);
+  return review(page, await legacyShortcut.isVisible()
+    ? () => legacyShortcut.click()
+    : () => chooseOrderDays(page, 31));
 }
 
-async function review(page, scope, label) {
-  const response = await post(page, route + "/quote", () => button(scope, label).click());
+async function review(page, action) {
+  const response = await post(page, route + "/quote", action);
   assert.equal(response.status(), 200);
   const quote = await response.json();
   const amount = page.getByText(/^مبلغ:/).or(
@@ -143,7 +147,7 @@ async function verify() {
     const dialog = reset.getByRole("dialog");
     const resetRoute = route + `/${sub.id}/reset-traffic`;
     const submitReset = () => post(reset, resetRoute, () => button(dialog, "تأیید").click());
-    const oldReset = await review(reset, reset, "ریست ترافیک");
+    const oldReset = await review(reset, () => button(reset, "ریست ترافیک").click());
     const oldPurchase = await reviewPurchase(purchase, "fixture_after_update", product.id);
     assert.ok(oldReset.consent_token && oldPurchase.consent_token);
     assert.equal(oldPurchase.toman, 5100);
@@ -231,7 +235,7 @@ async function verify() {
     reset = await freshContext.newPage();
     await reset.goto(origin + "/partner/subscriptions/" + sub.id);
     await reset.getByRole("tab", { name: "مدیریت", exact: true }).click();
-    const newReset = await review(reset, reset, "ریست ترافیک");
+    const newReset = await review(reset, () => button(reset, "ریست ترافیک").click());
     assert.ok(newReset.consent_token);
     assert.equal(newReset.toman, 1100);
     const newResetResponse = await post(reset, resetRoute, () => button(reset, "تأیید ریست ترافیک").click());

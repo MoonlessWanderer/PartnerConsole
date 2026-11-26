@@ -14,6 +14,7 @@ const lab = process.env.PARTNER_TEST_PANEL ?? "http://127.0.0.1:18788";
 const traces = [], checks = [];
 const password = crypto.randomBytes(24).toString("base64url");
 const signal = AbortSignal.timeout(110000);
+const { chooseOrderDays } = require("./calendar-fixture.cjs");
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const field = (page, name) => page.getByLabel(name, { exact: true });
 
@@ -101,7 +102,7 @@ async function fillPurchase(page, username, gb) {
   await usernameField(page).fill(username);
   await field(page, "حجم (گیگ)").fill(String(gb));
   const pending = response(page, "/api/partner/subscriptions/quote");
-  await button(page, "+۳۱ روز").or(button(page, "۳۱ روز")).click();
+  await chooseOrderDays(page, 31);
   const quote = await (await pending).json();
   await reviewValue(page).waitFor();
   return quote;

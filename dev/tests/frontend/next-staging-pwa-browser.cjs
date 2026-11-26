@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { chooseOrderDays } = require('./calendar-fixture.cjs');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
 
 const web = process.env.PC_WEB;
@@ -69,7 +70,7 @@ async function checkout() {
     assert.equal(await confirm.isEnabled(), false);
     await context.setOffline(true);
     await amount.fill('4.5');
-    await page.getByRole('button', { name: '۳۱ روز', exact: true }).click();
+    await chooseOrderDays(page, 31);
     await page.getByRole('region', { name: 'پیش‌فاکتور', exact: true }).getByText('اینترنت قطع است. این اقدام آفلاین ثبت نمی‌شود.', { exact: true }).waitFor();
     assert.equal(await confirm.isEnabled(), false);
     await context.setOffline(false);

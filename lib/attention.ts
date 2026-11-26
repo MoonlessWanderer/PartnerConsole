@@ -1,3 +1,5 @@
+import { formatDays, formatGb, formatToman } from "./format";
+
 export type OperationStatus = "pending" | "attention" | "failed" | "completed" | "closed";
 export type RetryAction = "resend_reset" | "resend_change" | "collect_shortfall" | null;
 export type Decision = "retry" | "close";
@@ -149,12 +151,6 @@ export function decisionLabel(op: Pick<Operation, "retry_action" | "refund_state
   return op.retry_action ? RETRY_LABEL[op.retry_action] : "تلاش دوباره";
 }
 
-function fa(value: string | number | null | undefined): string {
-  const num = Number(value ?? 0);
-  const text = Number.isInteger(num) ? num.toLocaleString("en-US") : Number.isFinite(num) ? num.toFixed(2) : "—";
-  return text.replace(/\d/g, (digit) => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]);
-}
-
 export type Effects = { wallet: string; ledger: string; panel: string };
 
 /** The exact effect of a decision on the partner's wallet, the ledger and the panel. */
@@ -171,13 +167,13 @@ export function effects(op: Operation, decision: Decision): Effects {
     }
     return {
       wallet: hasShortfall(op)
-        ? `بدون تغییر. مانده ${fa(op.shortfall_gb || 0)} گیگ و ${fa(op.shortfall_days || 0)} روز دیگر پس گرفته نمی‌شود.`
+        ? `بدون تغییر. مانده ${formatGb(op.shortfall_gb ?? 0)} و ${formatDays(op.shortfall_days)} دیگر پس گرفته نمی‌شود.`
         : "بدون تغییر. هزینهٔ گرفته‌شده یا اعتبار برگشتی همان‌طور که هست می‌ماند.",
       ledger: noLedger,
       panel: noPanel,
     };
   }
-  const kept = op.charge_toman ? `هزینهٔ ${fa(op.charge_toman)} تومان قبلاً کسر شده و دوباره کسر نمی‌شود.` : "هزینهٔ تازه‌ای کسر نمی‌شود.";
+  const kept = op.charge_toman ? `هزینهٔ ${formatToman(op.charge_toman)} قبلاً کسر شده و دوباره کسر نمی‌شود.` : "هزینهٔ تازه‌ای کسر نمی‌شود.";
   if (op.retry_action === "resend_reset") {
     return { wallet: `بدون تغییر. ${kept}`, ledger: noLedger, panel: "یک درخواست ریست (صفر کردن مصرف) برای همین کاربر فرستاده می‌شود." };
   }
@@ -193,11 +189,11 @@ export function effects(op: Operation, decision: Decision): Effects {
     }
     const panel = op.kind === "delete"
       ? "یک درخواست حذف همین کاربر فرستاده می‌شود."
-      : `یک درخواست ویرایش فرستاده می‌شود که سقف را ${op.new_cap_gb ? `${fa(op.new_cap_gb)} گیگ` : "مقدار ثبت‌شده"} و تاریخ را مقدار ثبت‌شده می‌کند.`;
+      : `یک درخواست ویرایش فرستاده می‌شود که سقف را ${op.new_cap_gb ? formatGb(op.new_cap_gb) : "مقدار ثبت‌شده"} و تاریخ را مقدار ثبت‌شده می‌کند.`;
     return { wallet: `بدون تغییر. ${kept}`, ledger: noLedger, panel };
   }
   return {
-    wallet: `حداکثر ${fa(op.shortfall_gb || 0)} گیگ و ${fa(op.shortfall_days || 0)} روز از اعتبار همکار در این محصول کم می‌شود (به اندازهٔ اعتبار موجود).`,
+    wallet: `حداکثر ${formatGb(op.shortfall_gb ?? 0)} و ${formatDays(op.shortfall_days)} از اعتبار همکار در این محصول کم می‌شود (به اندازهٔ اعتبار موجود).`,
     ledger: "برای هر مقدار کم‌شده یک ردیف منفی با علت «برگشت عملیات» ثبت می‌شود.",
     panel: noPanel,
   };

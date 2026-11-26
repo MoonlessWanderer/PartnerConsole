@@ -4,7 +4,7 @@ from fastapi import Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.database import SessionLocal
+from app.core.database import SessionLocal, use_sqlite_read_transaction
 from app.core.errors import AppError
 from app.core.security import decode_token, ensure_api_allowed, ensure_session_active, record_session_activity
 from app.models import AdminUser, Partner
@@ -32,6 +32,23 @@ def _bearer(request: Request) -> str:
     return token
 
 
+def writes_on_get(endpoint):
+    """Keep a writer transaction for GET handlers that persist changes."""
+    endpoint.writes_on_get = True
+    return endpoint
+
+
+def _finish_auth_transaction(request: Request, db: Session, payload: dict) -> None:
+    # The rate check has committed activity and counters. For a SQLite read,
+    # recheck revocation in the same deferred transaction as the route.
+    endpoint = request.scope.get("endpoint")
+    read_request = request.method in {"GET", "HEAD"} and not getattr(endpoint, "writes_on_get", False)
+    sqlite_read = read_request and use_sqlite_read_transaction(db)
+    ensure_session_active(db, payload)
+    if not sqlite_read:
+        db.commit()  # close the authorization transaction before route/network work
+
+
 def get_current_admin(request: Request, db: Session) -> AdminUser:
     try:
         payload = decode_token(_bearer(request), "admin")
@@ -45,8 +62,7 @@ def get_current_admin(request: Request, db: Session) -> AdminUser:
     if not request.url.path.endswith("/auth/logout"):
         record_session_activity(db, session)
         ensure_api_allowed("admin", admin_id, db)
-        ensure_session_active(db, payload)
-        db.commit()  # release SQLite before route/network work
+        _finish_auth_transaction(request, db, payload)
     request.state.session_payload = payload
     return admin
 
@@ -66,7 +82,6 @@ def get_current_partner(request: Request, db: Session) -> Partner:
     if not request.url.path.endswith("/auth/logout"):
         record_session_activity(db, session)
         ensure_api_allowed("partner", partner_id, db)
-        ensure_session_active(db, payload)
-        db.commit()  # release SQLite before route/network work
+        _finish_auth_transaction(request, db, payload)
     request.state.session_payload = payload
     return partner

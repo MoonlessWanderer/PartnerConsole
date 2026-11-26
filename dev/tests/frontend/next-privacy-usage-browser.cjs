@@ -13,6 +13,7 @@ const out = path.join(env.PC_EVIDENCE, 'privacy-usage-browser');
 const results = [];
 const subscriptionId = env.PC_SUB_ID;
 
+const { chooseOrderDays } = require('./calendar-fixture.cjs');
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const reveal = 'نمایش آگاهانهٔ مبلغ و اعتبار برای تأیید';
 const hide = 'پنهان‌کردن اطلاعات مالی';
@@ -91,7 +92,7 @@ async function checkPurchase(page, fullyCovered) {
   const waiting = quoteResponse(page, 'create', data => Number(data.traffic_cap_gb) === 2.5 && !!data.end_date);
   await page.locator('#purchase-username').fill('private_purchase');
   await page.locator('#purchase-volume').fill('۲٫۵');
-  await button(page, '۳۱ روز').click();
+  await chooseOrderDays(page, 31);
   const quote = await waiting;
   assert.equal(Number(quote.gb_paid), fullyCovered ? 0 : 2.5);
   assert.equal(quote.days_paid, fullyCovered ? 0 : 31);
@@ -118,7 +119,7 @@ async function checkIncrease(page, fullyCovered) {
   await page.getByRole('button', { name: /^افزایش سقف|^افزایش/ }).first().click();
   const waiting = quoteResponse(page, 'increase', data => Number(data.traffic_cap_gb) === 5.5 && !!data.end_date);
   await page.getByLabel('سقف جدید (گیگ)', { exact: true }).fill('۵٫۵');
-  await button(page, '+۳۱ روز').click();
+  await chooseOrderDays(page, 31);
   const quote = await waiting;
   assert.equal(Number(quote.gb_paid), fullyCovered ? 0 : 1);
   assert.equal(quote.days_paid, fullyCovered ? 0 : 31);

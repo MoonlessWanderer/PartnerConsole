@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { chooseOrderDays } = require('./calendar-fixture.cjs');
 const {chromium} = require(process.env.PLAYWRIGHT_MODULE);
 const env=process.env, web=env.PC_WEB, api=env.PC_API, evidence=env.PC_EVIDENCE;
 async function screenshot(page,name){await page.evaluate(()=>document.fonts.ready);await page.waitForTimeout(250);return page.screenshot({path:path.join(evidence,name+'.png'),fullPage:true,mask:[page.locator('input[type=password]'),page.locator('input[aria-label="لینک اشتراک"]'),page.locator('#subscription-link')]});}
@@ -13,7 +14,7 @@ async function request(route,token){const response=await fetch(api+'/api/'+route
  await page.locator('#purchase-product option').first().waitFor({state:'attached'});
  await page.locator('#purchase-username').fill('review_purchase');await page.locator('#purchase-volume').fill('۲٫۵');
  const observed=page.waitForResponse(res=>res.url()===api+'/api/partner/subscriptions/quote'&&res.request().method()==='POST');
- await page.getByRole('button',{name:'۳۱ روز',exact:true}).click();const quoteResponse=await observed;assert.equal(quoteResponse.status(),200);const quote=await quoteResponse.json();assert.ok(quote.affordable&&quote.consent_token);
+ await chooseOrderDays(page,31);const quoteResponse=await observed;assert.equal(quoteResponse.status(),200);const quote=await quoteResponse.json();assert.ok(quote.affordable&&quote.consent_token);
  await page.getByRole('button',{name:'ثبت اشتراک',exact:true}).waitFor();
  const submitBtn=page.getByRole('button',{name:'ثبت اشتراک',exact:true});
  await page.getByRole('button',{name:'پنهان‌کردن اطلاعات مالی',exact:true}).click();

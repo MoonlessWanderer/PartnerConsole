@@ -28,7 +28,7 @@ def release_db(tmp_path, monkeypatch):
     env.update(ENVIRONMENT="production", CORS_ORIGINS="https://portal.example.test")
     for key, value in env.items():
         monkeypatch.setattr(settings, key.lower(), value)
-    engine = make_engine(env["DATABASE_URL"])
+    engine = make_engine(env["DATABASE_URL"], sqlite_write=True)
     sessions = sessionmaker(bind=engine)
     monkeypatch.setattr(bootstrap, "engine", engine)
     monkeypatch.setattr(bootstrap, "SessionLocal", sessions)

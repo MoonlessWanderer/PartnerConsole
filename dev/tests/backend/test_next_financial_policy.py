@@ -389,4 +389,4 @@ def test_completed_nonfinancial_subscription_events_do_not_enter_recovery_or_wal
         assert db.scalars(select(WalletLedger.id).order_by(WalletLedger.id)).all() == ledger
         assert partner.balance_toman == before
         assert [op['kind'] for op in list_operations(db)] == ['create']
-        assert {op['kind'] for op in timeline(db, partner.id, sub.id, 10)['items']} == {'ban', 'unban', 'reset_link', 'create'}
+        assert sorted(op['kind'] for op in timeline(db, partner.id, sub.id, 10)['items']) == ['ban', 'create', 'reset_link', 'unban']

@@ -3,8 +3,9 @@
 import { Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { api, ApiError, sessionToken } from "@/lib/api";
-import { faDigits, formatAmount, formatDate, formatDays, formatGb, formatInt, formatToman, STATUS_LABEL } from "@/lib/format";
-import { type ManagedPartner, type PartnerDetail, type PartnerProductRelation, type PartnerProductCredit, pageFor, partnerStatus, changedEditFields, editDifferences, reconcileEdit, type EditChoices, type EditField } from "@/lib/management";
+import { formatAmount, formatDate, formatDays, formatGb, formatInt, formatToman, STATUS_LABEL } from "@/lib/format";
+import { type ManagedPartner, type PartnerDetail, type PartnerProductRelation, type PartnerProductCredit, PAGE_SIZE, changedEditFields, editDifferences, reconcileEdit, type EditChoices, type EditField } from "@/lib/management";
+import { partnerContext, partnerSubscriptionContext } from "@/lib/partner-context";
 import type { SubscriptionRow } from "@/lib/types";
 import { Badge, Banner, Button, Field, NumericInput, inputClass } from "@/components/ui";
 import { ActionLink, Facts, PageHead, ResponsiveTable, Wallet } from "@/components/Design";
@@ -18,51 +19,61 @@ const root="/admin/partners";
 const partnerPattern="[A-Za-z0-9_.-]{3,64}";
 const tabs=[{id:"profile",label:"مشخصات"},{id:"products",label:"محصولات و تعرفه‌ها"},{id:"finance",label:"حساب مالی"},{id:"subscriptions",label:"اشتراک‌ها"},{id:"security",label:"امنیت و نشست‌ها"}];
 
-function partnerContext(params:URLSearchParams|Readonly<URLSearchParams>){
-  const context=new URLSearchParams();
-  for(const key of ["q","status","page"]){const value=params.get(key);if(value)context.set(key,value);}
-  return context;
-}
 function querySuffix(params:URLSearchParams){return params.size?"?"+params.toString():"";}
+
+type PartnerListRow = Pick<ManagedPartner,"id"|"username"|"display_name"|"balance_toman"|"banned"|"sales_suspended"|"subscription_count">;
+type PartnerListResult = {items:PartnerListRow[];total:number};
 
 function PartnersIndex(){
   const router=useRouter();
-  const params=useSearchParams(),q=params.get("q")||"",status=params.get("status")||"all";
+  const params=useSearchParams(),q=(params.get("q")||"").slice(0,120);
+  const requestedStatus=params.get("status")||"";
+  const status=["active","paused","banned"].includes(requestedStatus)?requestedStatus:"all";
+  const requestedPage=Number(params.get("page")||"1");
+  const page=Number.isSafeInteger(requestedPage)&&requestedPage>0&&(requestedPage-1)*PAGE_SIZE<=2147483647?requestedPage:1;
+  const request=new URLSearchParams({q,status,limit:String(PAGE_SIZE),offset:String((page-1)*PAGE_SIZE)}).toString();
   const [draft,setDraft]=useState(q);
-  const [items,setItems]=useState<ManagedPartner[]|null>(null);
-  const [error,setError]=useState("");
+  const [response,setResponse]=useState<{request:string;data?:PartnerListResult;error?:string}>();
+  const result=response?.request===request?response.data:undefined;
+  const error=response?.request===request?response.error:undefined;
   useEffect(()=>setDraft(q),[q]);
   useEffect(()=>{
     let alive=true;
-    api<{items:ManagedPartner[]}>(root).then(data=>{if(alive)setItems(data.items);}).catch(err=>{if(alive)setError(err.message);});
+    api<PartnerListResult>(root+"?"+request).then(data=>{if(alive)setResponse({request,data});})
+      .catch(err=>{if(alive)setResponse({request,error:err.message});});
     return()=>{alive=false;};
-  },[]);
+  },[request]);
+  const pages=Math.max(1,Math.ceil((result?.total??0)/PAGE_SIZE));
+  useEffect(()=>{
+    if(!result||page<=pages)return;
+    const next=new URLSearchParams(partnerContext(params));
+    if(pages===1)next.delete("page");else next.set("page",String(pages));
+    router.replace(root+querySuffix(next),{scroll:false});
+  },[page,pages,params,result,router]);
   function visit(query:string,filter:string,page=1){
     const p=new URLSearchParams();
     if(query)p.set("q",query);if(filter!=="all")p.set("status",filter);if(page>1)p.set("page",String(page));
     router.replace(root+querySuffix(p),{scroll:false});
   }
-  const filtered=(items||[]).filter(item=>(status==="all"||partnerStatus(item)===status)&&[item.username,item.display_name||""].some(v=>v.toLocaleLowerCase().includes(q.toLocaleLowerCase())));
-  const result=pageFor(filtered,Number(params.get("page")||"1"));
   const suffix=querySuffix(partnerContext(params));
   return <div className="space-y-4">
     <PageHead title="همکاران" description="اطلاعات، دسترسی و حساب مالی همکاران" action={<ActionLink href={root+"/new"+suffix} icon="plus">همکار جدید</ActionLink>}/>
     <form className="pc-card flex flex-wrap items-end gap-3" role="search" onSubmit={e=>{e.preventDefault();visit(draft.trim(),status);}}>
-      <div className="grow min-w-0"><Field label="جست‌وجوی همکار"><input className={inputClass} placeholder="نام یا نام کاربری" value={draft} onChange={e=>setDraft(e.target.value)}/></Field></div>
+      <div className="grow min-w-0"><Field label="جست‌وجوی همکار"><input className={inputClass} maxLength={120} placeholder="نام یا نام کاربری" value={draft} onChange={e=>setDraft(e.target.value)}/></Field></div>
       <Field label="وضعیت"><select className={inputClass} value={status} onChange={e=>visit(q,e.target.value)}><option value="all">همه</option><option value="active">فعال</option><option value="paused">فروش متوقف</option><option value="banned">حساب مسدود</option></select></Field>
       <Button type="submit" tone="ghost">جست‌وجو</Button>
       {(q||status!=="all")&&<Button tone="ghost" onClick={()=>{setDraft("");visit("","all");}}>پاک‌کردن</Button>}
     </form>
-    {error?<Banner>{error}</Banner>:items===null?<ManagementLoading label="در حال دریافت همکاران…"/>:<>
+    {error?<Banner>{error}</Banner>:!result||page>pages?<ManagementLoading label="در حال دریافت همکاران…"/>:<>
       <ResponsiveTable label="همکاران" icon="user" columns={["همکار","موجودی کیف پول","اشتراک‌ها","وضعیت","مدیریت"]} empty={q||status!=="all"?"همکاری مطابق فیلتر پیدا نشد.":"هنوز همکاری ثبت نشده است."}
-        rows={result.rows.map(p=>{
+        rows={result.items.map(p=>{
           const name=<div>{p.display_name&&<strong>{p.display_name}</strong>}<div><bdi dir="ltr">{p.username}</bdi></div><small className="pc-quiet">شناسهٔ {formatInt(p.id)}</small></div>;
           const badge=<><PartnerBadge partner={p}/>{p.banned&&p.sales_suspended&&<Badge tone="warn">فروش متوقف</Badge>}</>;
           const action=<ActionLink href={root+"/"+p.id+suffix} secondary>مدیریت</ActionLink>;
           return {id:p.id,title:name,summary:<><Money value={p.balance_toman}/>{p.subscription_count!=null&&<> · {formatInt(p.subscription_count)} اشتراک</>}</>,aside:badge,action,
             cells:[name,<Money value={p.balance_toman}/>,p.subscription_count==null?"—":formatInt(p.subscription_count),badge,action]};
         })}/>
-      <Pagination current={result.current} pages={result.pages} total={filtered.length} onChange={p=>visit(q,status,p)}/>
+      <Pagination current={page} pages={pages} total={result.total} onChange={p=>visit(q,status,p)}/>
     </>}
   </div>;
 }
@@ -130,7 +141,7 @@ function PartnerSubscriptions({partnerId,context,initialQuery,initialPage}:{part
     </form>
     {error?<Banner>{error}</Banner>:!data?<ManagementLoading label="در حال دریافت اشتراک‌های همکار…"/>:<>
       <ResponsiveTable label="اشتراک‌های همکار" icon="layers" columns={["نام کاربری","محصول","سقف حجم","پایان","وضعیت","جزئیات"]} rows={data.items.map(row=>{
-        const params=new URLSearchParams(context);params.set("from_partner",String(partnerId));if(query)params.set("sub_q",query);if(page!==1)params.set("sub_page",String(page));
+        const params=partnerSubscriptionContext(context,partnerId,query,page);
         const action=<ActionLink href={"/admin/subscriptions/"+row.id+querySuffix(params)} secondary>جزئیات</ActionLink>;
         const badge=<Badge tone={row.status==="active"?"ok":row.status==="expired"?"warn":"bad"}>{STATUS_LABEL[row.status]||row.status}</Badge>;
         const title=<bdi dir="ltr">{row.username}</bdi>;
@@ -305,21 +316,25 @@ function PartnerDetailForm({initial,context,initialTab,initialSubQuery,initialSu
 
 type Asset="toman"|"gb"|"days";
 type AdjustRequest={asset:Asset;amount:string;product_id:number|null};
-type AdjustQuote={asset:Asset;product_id:number|null;before:string;amount:string;after:string;consent_token:string};
+type AdjustQuote={asset:Asset;product_id:number|null;partner_id:number;before:string;amount:string;after:string;consent_token:string};
+type AdjustSnapshot={partnerId:number;username:string;productName?:string;body:AdjustRequest};
+const adjustAssetLabel:Record<Asset,string>={toman:"تومان سراسری",gb:"اعتبار حجم محصول",days:"اعتبار روز محصول"};
 function exactAsset(asset:Asset,value:string|number){
-  return asset==="gb"?faDigits(value)+" گیگ":asset==="days"?formatDays(value):formatToman(value);
+  return asset==="gb"?formatGb(value):asset==="days"?formatDays(value):formatToman(value);
 }
 function Adjustment({initial,context,wallet,initialProduct}:{initial:PartnerDetail;context:URLSearchParams;wallet:boolean;initialProduct:number}){
   const [selected,setSelected]=useState(initial);
   const [asset,setAsset]=useState<"gb"|"days">("gb");
   const [amount,setAmount]=useState("");
   const [productId,setProductId]=useState(initial.credits.some(p=>p.id===initialProduct)?initialProduct:initial.credits[0]?.id||0);
-  const [review,setReview]=useState<{body:AdjustRequest;quote:AdjustQuote}|null>(null);
+  const [review,setReview]=useState<{snapshot:AdjustSnapshot;quote:AdjustQuote}|null>(null);
   const [reviewSession]=useState(sessionToken);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
+  const [quoting,setQuoting]=useState(false);
   const [pending,setPending]=useState(false);
   const [followUp,setFollowUp]=useState(false);
+  const activeQuote=useRef<AdjustSnapshot|null>(null);
   const inFlight=useRef(false);
   const {privacy}=usePreferences();
   const base=root+"/"+selected.id;
@@ -327,24 +342,52 @@ function Adjustment({initial,context,wallet,initialProduct}:{initial:PartnerDeta
   const back=base+querySuffix(financeContext);
   const kind:Asset=wallet?"toman":asset;
   const product=selected.credits.find(p=>p.id===productId);
+
+  function clearQuote(){
+    activeQuote.current=null;
+    setReview(null);setQuoting(false);setError("");
+  }
+
+  function edit(update:()=>void){
+    if(inFlight.current||followUp)return;
+    clearQuote();update();
+  }
+
   async function quote(e:FormEvent){
-    e.preventDefault();if(inFlight.current||privacy||!amount.trim()||(!wallet&&!productId))return;
-    inFlight.current=true;setPending(true);setError("");setNotice("");setFollowUp(false);
-    const body:AdjustRequest={asset:kind,amount:amount.trim(),product_id:wallet?null:productId};
-    try{const quote=await api<AdjustQuote>(base+"/adjust/quote",{method:"POST",body,reviewSession});setReview({body,quote});}
-    catch(err){setError(err instanceof Error?err.message:"پیش‌فاکتور تعدیل دریافت نشد.");}
-    finally{inFlight.current=false;setPending(false);}
+    e.preventDefault();if(activeQuote.current||inFlight.current||privacy||!amount.trim()||(!wallet&&!product))return;
+    const snapshot:AdjustSnapshot={partnerId:selected.id,username:selected.username,productName:wallet?undefined:product?.name,
+      body:{asset:kind,amount:amount.trim(),product_id:wallet?null:productId}};
+    activeQuote.current=snapshot;
+    setQuoting(true);setError("");setNotice("");
+    try{
+      const reply=await api<AdjustQuote>(`${root}/${snapshot.partnerId}/adjust/quote`,{method:"POST",body:snapshot.body,reviewSession});
+      if(activeQuote.current!==snapshot)return;
+      if(reply.partner_id!==snapshot.partnerId||reply.product_id!==snapshot.body.product_id||reply.asset!==snapshot.body.asset||
+        !reply.consent_token||!reply.amount||Number(reply.amount)!==Number(snapshot.body.amount)){
+        throw new Error("پیش‌فاکتور با درخواست تعدیل همخوانی ندارد. دوباره پیش‌فاکتور بگیرید.");
+      }
+      setReview({snapshot,quote:reply});
+    }catch(err){
+      if(activeQuote.current!==snapshot)return;
+      activeQuote.current=null;
+      setError(err instanceof Error?err.message:"پیش‌فاکتور تعدیل دریافت نشد.");
+      setQuoting(false);
+    }finally{
+      if(activeQuote.current===snapshot)setQuoting(false);
+    }
   }
   async function commit(){
-    if(!review||inFlight.current||privacy||!review.quote.consent_token)return;
+    if(!review||activeQuote.current!==review.snapshot||inFlight.current||privacy)return;
+    const {snapshot,quote}=review;
     inFlight.current=true;setPending(true);setError("");
     try{
-      const result=await api<Pick<PartnerDetail,"id"|"balance_toman"|"credits">>(base+"/adjust",{method:"POST",body:{...review.body,consent_token:review.quote.consent_token},reviewSession});
-      setSelected(current=>({...current,...result}));setAmount("");setReview(null);setFollowUp(false);setNotice("تعدیل با موفقیت در دفترکل ثبت شد.");
+      const result=await api<Pick<PartnerDetail,"id"|"balance_toman"|"credits">>(`${root}/${snapshot.partnerId}/adjust`,{method:"POST",body:{...snapshot.body,consent_token:quote.consent_token},reviewSession});
+      if(result.id!==snapshot.partnerId)throw new ApiError("پاسخ ثبت تعدیل با حساب همخوانی ندارد. همان تعدیل را پیگیری کنید.",502);
+      setSelected(current=>({...current,...result}));setAmount("");clearQuote();setFollowUp(false);setNotice("تعدیل با موفقیت در دفترکل ثبت شد.");
     }catch(err){
-      setError(err instanceof Error?err.message:"ثبت تعدیل ناموفق بود.");
-      if(err instanceof ApiError&&err.code==="financial_consent"){setReview(null);setFollowUp(false);}
+      if(err instanceof ApiError&&err.code==="financial_consent"){clearQuote();setFollowUp(false);}
       else if(err instanceof ApiError&&(err.status===0||err.status>=500||err.code==="operation_status"))setFollowUp(true);
+      setError(err instanceof Error?err.message:"ثبت تعدیل ناموفق بود.");
     }finally{inFlight.current=false;setPending(false);}
   }
   const current=wallet?selected.balance_toman:product?(asset==="gb"?product.credit_gb:product.credit_days):null;
@@ -354,18 +397,18 @@ function Adjustment({initial,context,wallet,initialProduct}:{initial:PartnerDeta
     <PrivacyGate><div className="pc-grid-two">
       <form className="pc-card pc-form-card" onSubmit={quote}>
         <h2 className="pc-section-title">تعدیل دارایی</h2>
-        {!wallet?<><Field label="نوع دارایی"><select className={inputClass} value={asset} onChange={e=>setAsset(e.target.value as typeof asset)}><option value="gb">اعتبار حجم محصول</option><option value="days">اعتبار روز محصول</option></select></Field>
-          <Field label="محصول"><select className={inputClass} required value={productId} onChange={e=>setProductId(Number(e.target.value))}><option value={0} disabled>انتخاب محصول</option>{selected.credits.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></Field></>:<Facts rows={[["نوع دارایی","تومان سراسری"]]}/>}
-        <Field label="مقدار تعدیل (منفی برای کسر)"><NumericInput className={inputClass+" pc-financial-input"} dir="ltr" inputMode="decimal" step={kind==="gb"?"0.000001":"1"} required value={amount} onChange={e=>setAmount(e.target.value)}/></Field>
-        <div className="flex gap-2 flex-wrap"><Button type="submit" disabled={pending||privacy||(!wallet&&!productId)}>{pending?"در حال بررسی…":"دریافت پیش‌فاکتور"}</Button><ActionLink secondary href={back}>بازگشت</ActionLink></div>
+        {!wallet?<><Field label="نوع دارایی"><select className={inputClass} value={asset} onChange={e=>edit(()=>setAsset(e.target.value as typeof asset))}><option value="gb">{adjustAssetLabel.gb}</option><option value="days">{adjustAssetLabel.days}</option></select></Field>
+          <Field label="محصول"><select className={inputClass} required value={productId} onChange={e=>edit(()=>setProductId(Number(e.target.value)))}><option value={0} disabled>انتخاب محصول</option>{selected.credits.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></Field></>:<Facts rows={[["نوع دارایی",adjustAssetLabel.toman]]}/>}
+        <Field label="مقدار تعدیل (منفی برای کسر)"><NumericInput className={inputClass+" pc-financial-input"} dir="ltr" inputMode="decimal" step={kind==="gb"?"0.000001":"1"} required value={amount} onChange={e=>edit(()=>setAmount(e.target.value))}/></Field>
+        <div className="flex gap-2 flex-wrap"><Button type="submit" disabled={quoting||pending||privacy||(!wallet&&!product)}>{quoting?"در حال بررسی…":"دریافت پیش‌فاکتور"}</Button><ActionLink secondary href={back}>بازگشت</ActionLink></div>
       </form>
       <section className="pc-card space-y-3"><h2 className="pc-section-title">ماندهٔ فعلی</h2><Facts rows={[["همکار",<bdi dir="ltr">{selected.username}</bdi>],["مانده فعلی",<FinancialValue>{current==null?"—":exactAsset(kind,current)}</FinancialValue>]]}/><Banner tone="warn">تغییر فقط پس از تأیید پیش‌فاکتور در دفترکل ثبت می‌شود.</Banner></section>
     </div></PrivacyGate>
-    {review&&<Modal title="تأیید تعدیل" error={error} onClose={()=>{if(!pending&&!followUp)setReview(null);}}>
+    {review&&<Modal title="تأیید تعدیل" error={error} onClose={()=>{if(!inFlight.current&&!followUp)clearQuote();}}>
       <div className="space-y-4">
-        <Facts rows={[["همکار",<bdi dir="ltr">{selected.username}</bdi>],...(!wallet?[["محصول",product?.name||"—"] as [string,string]]:[]),["مانده پیش از تغییر",<FinancialValue>{exactAsset(review.quote.asset,review.quote.before)}</FinancialValue>],["مقدار تعدیل",<FinancialValue>{formatAmount(review.quote.asset,review.quote.amount)}</FinancialValue>],["مانده پس از تغییر",<FinancialValue>{exactAsset(review.quote.asset,review.quote.after)}</FinancialValue>]]}/>
-        {privacy&&<Button onClick={()=>setReview(null)}>بازگشت برای نمایش مبلغ دقیق</Button>}
-        <div className="flex gap-2 flex-wrap"><Button disabled={pending||privacy} onClick={commit}>{pending?"در حال ثبت…":followUp?"پیگیری همان تعدیل":"تأیید و ثبت تعدیل"}</Button><Button tone="ghost" disabled={pending||followUp} onClick={()=>setReview(null)}>انصراف</Button></div>
+        <Facts rows={[["همکار",<bdi dir="ltr">{review.snapshot.username}</bdi>],...(review.snapshot.productName!==undefined?[["محصول",review.snapshot.productName] as [string,string]]:[]),["نوع دارایی",adjustAssetLabel[review.snapshot.body.asset]],["مانده پیش از تغییر",<FinancialValue>{exactAsset(review.quote.asset,review.quote.before)}</FinancialValue>],["مقدار تعدیل",<FinancialValue>{formatAmount(review.quote.asset,review.quote.amount)}</FinancialValue>],["مانده پس از تغییر",<FinancialValue>{exactAsset(review.quote.asset,review.quote.after)}</FinancialValue>]]}/>
+        {privacy&&<Button disabled={pending||followUp} onClick={clearQuote}>بازگشت برای نمایش مبلغ دقیق</Button>}
+        <div className="flex gap-2 flex-wrap"><Button disabled={pending||privacy} onClick={commit}>{pending?"در حال ثبت…":followUp?"پیگیری همان تعدیل":"تأیید و ثبت تعدیل"}</Button><Button tone="ghost" disabled={pending||followUp} onClick={()=>{if(!inFlight.current&&!followUp)clearQuote();}}>انصراف</Button></div>
       </div>
     </Modal>}
   </div>;

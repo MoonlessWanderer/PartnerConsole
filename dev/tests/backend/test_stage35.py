@@ -23,7 +23,7 @@ from test_billing import NOW, GB, PanelSim, gateway, jalali, seed
 @pytest.fixture
 def setup(tmp_path):
     path = tmp_path / "stage35.db"
-    engine = make_engine(f"sqlite:///{path.as_posix()}")
+    engine = make_engine(f"sqlite:///{path.as_posix()}", sqlite_write=True)
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     sim = PanelSim()

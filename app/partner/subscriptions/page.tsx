@@ -239,10 +239,15 @@ function SubscriptionResults({
                       <IconTile name="layers"/>
                       <span className={styles.rowIdentity}>
                         <Username row={row} />
-                        <span className={styles.rowProduct} dir="rtl">{row.product_name ?? "—"} · {row.status==="active"?formatDays(row.days_left)+" مانده":formatDate(row.expired_jalali)}</span>
+                        <span className={styles.rowProduct}>{row.product_name ?? "—"} · {formatDays(row.days_left)} مانده</span>
                       </span>
                       <span className={styles.rowMeta}><Status row={row}/></span>
                       <Icon name="left" className={styles.rowChevron}/>
+                      <span className={styles.rowFacts}>
+                        <span>مصرف {row.used_gb == null ? "نامشخص" : formatGb(row.used_gb)}</span>
+                        <span>سقف حجم {formatGb(row.traffic_cap_gb)}</span>
+                        <span>انقضا <bdi dir="ltr">{formatDate(row.expired_jalali)}</bdi></span>
+                      </span>
                     </Link>
                   </li>
                 ))}

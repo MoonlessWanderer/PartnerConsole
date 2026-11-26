@@ -3,8 +3,9 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { Button, inputClass } from "@/components/ui";
-import { JalaliDateField } from "@/components/JalaliDateField";
+import { JalaliDateField, useCalendarDisclosure } from "@/components/JalaliDateField";
 import { formatDate } from "@/lib/format";
+import { FinanceOption } from "@/components/FinanceOption";
 
 export const filterKeys = ["product_id", "panel_id", "partner_id", "status", "expiry_from", "expiry_to"] as const;
 export function subscriptionQuery(params: URLSearchParams, admin = false) {
@@ -18,20 +19,15 @@ export function subscriptionQuery(params: URLSearchParams, admin = false) {
 }
 type Option = { id:number; name?:string; username?:string };
 export function SubscriptionFilters({ role, query, onChange }: {role:"admin"|"partner"; query:string; onChange:(value:URLSearchParams)=>void}) {
-  const [options,setOptions] = useState<{products:Option[];partners:Option[];panels:Option[]}>({products:[],partners:[],panels:[]});
+  const [panels,setPanels] = useState<Option[]>([]);
   const [error,setError] = useState("");
-  const [dateOpen,setDateOpen] = useState<"expiry_from"|"expiry_to"|null>(null);
+  const { open:dateOpen, calendarId, triggerProps, close } = useCalendarDisclosure<"expiry_from" | "expiry_to">();
   const params = new URLSearchParams(query);
   useEffect(()=>{
+    if(role!=="admin")return;
     let alive=true;
-    async function load(){
-      const product = await api<{items:Option[]}>(`/${role}/products`);
-      const [partners,panels] = role === "admin" ? await Promise.all([
-        api<{items:Option[]}>("/admin/partners?limit=200"),api<{items:Option[]}>("/admin/panels"),
-      ]) : [{items:[]},{items:[]}];
-      if(alive)setOptions({products:product.items,partners:partners.items,panels:panels.items});
-    }
-    load().catch(()=>{if(alive)setError("دریافت گزینه‌های فیلتر ممکن نشد.");});
+    api<{items:Option[]}>("/admin/panels").then(result=>{if(alive)setPanels(result.items);})
+      .catch(()=>{if(alive)setError("دریافت گزینه‌های پنل ممکن نشد.");});
     return ()=>{alive=false;};
   },[role]);
   function set(key:string,value:string){
@@ -43,16 +39,18 @@ export function SubscriptionFilters({ role, query, onChange }: {role:"admin"|"pa
   const active=filterKeys.filter(key=>params.has(key)).length;
   return <div className="space-y-3" aria-label="فیلترهای اشتراک">
     <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-      {selector("product_id","محصول",options.products)}
-      {role==="admin"&&selector("partner_id","همکار",options.partners)}
-      {role==="admin"&&selector("panel_id","پنل",options.panels)}
+      <FinanceOption scope={role} kind="product" label="محصول" selected={params.get("product_id")||""} onChange={value=>set("product_id",value)}/>
+      {role==="admin"&&<FinanceOption scope={role} kind="partner" label="همکار" selected={params.get("partner_id")||""} onChange={value=>set("partner_id",value)}/>}
+      {role==="admin"&&selector("panel_id","پنل",panels)}
       <label className="pc-quiet">وضعیت<select className={inputClass+" w-full"} value={params.get("status")||""} onChange={e=>set("status",e.target.value)}><option value="">همه</option><option value="active">فعال</option><option value="expired">منقضی</option><option value="banned">مسدود</option><option value="banned_partner">مسدودی همکار</option><option value="near_expiry">نزدیک انقضا (۷ روز)</option></select></label>
     </div>
     <div className="flex flex-wrap items-center gap-2">
-      {(["expiry_from","expiry_to"] as const).map(key=><Button key={key} type="button" tone="ghost" onClick={()=>setDateOpen(dateOpen===key?null:key)}>{key==="expiry_from"?"انقضا از":"انقضا تا"}: {params.get(key)?formatDate(params.get(key)):"انتخاب تاریخ"}</Button>)}
-      {!!active&&<Button type="button" tone="ghost" onClick={()=>{const next=new URLSearchParams(query);filterKeys.forEach(key=>next.delete(key));next.delete("offset");onChange(next);setDateOpen(null);}}>پاک کردن فیلترها ({active.toLocaleString("fa-IR")})</Button>}
+      {(["expiry_from","expiry_to"] as const).map(key=><button key={key} type="button" className="pc-button pc-button-outline" {...triggerProps(key)}>{key==="expiry_from"?"انقضا از":"انقضا تا"}: {params.get(key)?formatDate(params.get(key)):"انتخاب تاریخ"}</button>)}
+      {!!active&&<Button type="button" tone="ghost" onClick={()=>{const next=new URLSearchParams(query);filterKeys.forEach(key=>next.delete(key));next.delete("offset");onChange(next);close(false);}}>پاک کردن فیلترها ({active.toLocaleString("fa-IR")})</Button>}
     </div>
-    {dateOpen&&<div className="max-w-sm"><JalaliDateField value={params.get(dateOpen)||""} onChange={value=>{set(dateOpen,value);setDateOpen(null);}}/></div>}
+    <div id={calendarId} className="max-w-sm" hidden={!dateOpen}>
+      {dateOpen&&<JalaliDateField key={dateOpen} value={params.get(dateOpen)||""} onEscape={close} onChange={value=>{set(dateOpen,value);close();}}/>}
+    </div>
     {error&&<p role="alert" className="pc-quiet">{error}</p>}
   </div>;
 }

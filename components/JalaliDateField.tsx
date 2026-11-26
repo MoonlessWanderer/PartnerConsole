@@ -1,18 +1,56 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Icon } from "@/components/Icons";
 import { faDigits } from "@/lib/format";
 import { MONTHS, WEEKDAYS, addJalaliDays, monthLength, padJalali, parseJalali, todayJalali, weekdayIndex } from "@/lib/jalali";
 
+function handleEscape(event: KeyboardEvent, close: () => void) {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  close();
+}
+
+export function useCalendarDisclosure<Key extends string>(id?: string) {
+  const generatedId = useId();
+  const calendarId = id ?? generatedId;
+  const [open, setOpen] = useState<Key | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  function close(restoreFocus = true) {
+    setOpen(null);
+    if (restoreFocus) trigger.current?.focus();
+  }
+
+  function triggerProps(key: Key) {
+    return {
+      "aria-controls": calendarId,
+      "aria-expanded": open === key,
+      onClick: (event: MouseEvent<HTMLButtonElement>) => {
+        trigger.current = event.currentTarget;
+        if (open === key) close();
+        else setOpen(key);
+      },
+      onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+        if (open === key) handleEscape(event, close);
+      },
+    };
+  }
+
+  return { open, calendarId, triggerProps, close };
+}
+
 export function JalaliDateField({
   value,
   onChange,
+  onEscape,
   minExclusive,
   maxExclusive,
 }: {
   value: string;
   onChange: (value: string) => void;
+  onEscape?: () => void;
   minExclusive?: string;
   maxExclusive?: string;
 }) {
@@ -52,7 +90,7 @@ export function JalaliDateField({
   const highYear = Math.min(3177, Math.max(yearNow + 100, view.jy, parseJalali(maxExclusive || "")?.jy || yearNow));
   const allowed = (date: string) => !(minExclusive && date <= minExclusive) && !(maxExclusive && date >= maxExclusive);
   return (
-    <div className="pc-calendar">
+    <div className="pc-calendar" onKeyDown={onEscape ? event => handleEscape(event, onEscape) : undefined}>
       <div className="pc-calendar-nav" dir="ltr">
         <button type="button" className="pc-tool" onClick={() => shift(-1)} aria-label="ماه قبل" disabled={view.jy === 1 && view.jm === 1}><Icon name="left" /></button>
         <div className="pc-calendar-choices" dir="rtl">

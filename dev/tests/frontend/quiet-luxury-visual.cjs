@@ -79,6 +79,7 @@ async function seed() {
 
 const result = [];
 const field = (p, name) => p.getByLabel(name, { exact: true });
+const { chooseOrderDays } = require("./calendar-fixture.cjs");
 const button = (p, name) => p.getByRole("button", { name, exact: true });
 const h1 = (p, name) => p.getByRole("heading", { name, level: 1 });
 const hiddenValues = (p) => [
@@ -266,7 +267,7 @@ async function exercise(browser, fixture, size, viewport) {
       await field(partner, "نام کاربری").fill("preview_" + runId);
       await field(partner, "حجم (گیگ)").fill("10");
       const ready = partner.waitForResponse(response => response.url() === api + "/api/partner/subscriptions/quote" && response.request().method() === "POST");
-      await button(partner, "۳۱ روز").click();
+      await chooseOrderDays(partner, 31);
       assert.equal((await ready).status(), 200);
     });
     await button(partner, viewport.width < 680 ? "مشاهده پیش‌فاکتور" : "بررسی پیش‌فاکتور").click();

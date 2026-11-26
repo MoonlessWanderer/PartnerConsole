@@ -6,7 +6,8 @@ import { api } from "@/lib/api";
 import { ASSET_LABEL, REASON_LABEL, formatAmount,formatDate,formatInt } from "@/lib/format";
 import { PageHead, ResponsiveTable } from "@/components/Design";
 import { Skeleton, Banner } from "@/components/ui";
-import { DateRangeControl,SelectOption,type NamedOption,type DateRange } from "@/components/ReportFilters";
+import { DateRangeControl,type DateRange } from "@/components/ReportFilters";
+import { FinanceOption } from "@/components/FinanceOption";
 import { Money,ReceiptDialog,eventName,type LedgerRow,type Scope } from "@/components/FinancialActivity";
 
 const LIMIT=25;
@@ -20,14 +21,12 @@ export function RecentTransactions({scope, rows}: {scope:Scope;rows:LedgerRow[]}
 }
 export default function LedgerPage({scope,partnerId,embedded=false}: {scope:Scope;partnerId?:number;embedded?:boolean}) {
   const [rows,setRows]=useState<LedgerRow[]|null>(null);const [total,setTotal]=useState(0);const [error,setError]=useState("");
-  const [options,setOptions]=useState<{products:NamedOption[];partners:NamedOption[]}>({products:[],partners:[]});
   const [partner,setPartner]=useState(partnerId?String(partnerId):"");const [product,setProduct]=useState("");const [asset,setAsset]=useState("");const [reason,setReason]=useState("");
   const [range,setRange]=useState<DateRange>({start:"",end:""});const [offset,setOffset]=useState(0);const [opened,setOpened]=useState<number|null>(null);
   useEffect(()=>{
     if(partnerId){setPartner(String(partnerId));return;}
     if(scope==="admin")setPartner(new URLSearchParams(window.location.search).get("partner_id")??"");
   },[scope,partnerId]);
-  useEffect(()=>{let active=true;api<typeof options>(`/${scope}/finance/options`).then(v=>active&&setOptions(v)).catch(err=>active&&setError(err.message));return()=>{active=false;};},[scope]);
   useEffect(()=>{let active=true;setRows(null);setError("");const query=new URLSearchParams({limit:String(LIMIT),offset:String(offset)});
     if(scope==="admin"&&partner)query.set("partner_id",partner);if(product)query.set("product_id",product);if(asset)query.set("asset",asset);if(reason)query.set("reason",reason);if(range.start)query.set("start",range.start);if(range.end)query.set("end",range.end);
     api<{items:LedgerRow[];total:number}>(`/${scope}/finance/ledger?${query}`).then(r=>{if(active){setRows(r.items);setTotal(r.total);}}).catch(err=>active&&setError(err.message));return()=>{active=false;};
@@ -36,7 +35,7 @@ export default function LedgerPage({scope,partnerId,embedded=false}: {scope:Scop
   const columns=["دلیل",...(scope==="admin"?["همکار"]:[]),"دارایی","مقدار","محصول","اشتراک","عامل","زمان","رسید"];
   return <div className="space-y-4">{!embedded&&<PageHead title={scope==="admin"?"دفترکل":"کیف پول و دفترکل"} description="سوابق تغییر موجودی، اعتبار حجم و اعتبار روز؛ دارایی‌ها جداگانه نمایش داده می‌شوند."/>}
     <section className="pc-card space-y-3"><h2 className="pc-section-title">فیلتر دفترکل</h2><div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      {scope==="admin"&&!partnerId&&<SelectOption label="همکار" selected={partner} onChange={v=>filter(setPartner,v)} options={options.partners}/>}<SelectOption label="محصول" selected={product} onChange={v=>filter(setProduct,v)} options={options.products}/>
+      {scope==="admin"&&!partnerId&&<FinanceOption scope={scope} kind="partner" label="همکار" selected={partner} onChange={v=>filter(setPartner,v)}/>}<FinanceOption scope={scope} kind="product" label="محصول" selected={product} onChange={v=>filter(setProduct,v)}/>
       <label className="pc-field"><span className="pc-field-label">دارایی</span><select className="pc-input" value={asset} onChange={e=>filter(setAsset,e.target.value)}><option value="">همه</option>{Object.entries(ASSET_LABEL).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
       <label className="pc-field"><span className="pc-field-label">نوع تراکنش</span><select className="pc-input" value={reason} onChange={e=>filter(setReason,e.target.value)}><option value="">همه</option>{Object.entries(REASON_LABEL).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
     </div><DateRangeControl optional value={range} onChange={v=>{setRange(v);setOffset(0);}}/><button className="pc-button pc-button-outline" type="button" onClick={()=>{setPartner(partnerId?String(partnerId):"");setProduct("");setAsset("");setReason("");setRange({start:"",end:""});setOffset(0);}}>پاک‌کردن فیلترها</button></section>

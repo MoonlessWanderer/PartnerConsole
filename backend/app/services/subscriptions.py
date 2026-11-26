@@ -872,6 +872,7 @@ def quote_operation(
     gb_refund = Decimal(0)
     days_refund = 0
     used = None
+    used_bytes = None
     base = current.date()
     end = None
     charge = quote_charge(0, 0, 0, 0, 0, 0)
@@ -908,15 +909,14 @@ def quote_operation(
         credit_gb, credit_days = read_credit(db, partner.id, product.id)
         if action == "increase":
             _, _, need_gb, _, _, _ = _resolve_increase(sub, traffic_cap_gb, end_date, current)
-            raw = _quote_used_bytes(sub, gateway) if need_gb > 0 else None
-            used = bytes_to_gb(raw) if raw is not None else None
+            used_bytes = _quote_used_bytes(sub, gateway) if need_gb > 0 else None
+            used = bytes_to_gb(used_bytes) if used_bytes is not None else None
             (resulting_cap, resulting_exp, need_gb, days, base, end,
-             remaining_bytes, remaining_days) = resolve_increase_order(sub, policy, traffic_cap_gb, end_date, current, raw)
+             remaining_bytes, remaining_days) = resolve_increase_order(sub, policy, traffic_cap_gb, end_date, current, used_bytes)
             charge = quote_charge(
                 need_gb, days, credit_gb, credit_days, policy.price_per_gb, policy.price_per_day
             )
         elif action == "decrease":
-            used_bytes = None
             gb_changed = traffic_cap_gb is not None and _check_cap(traffic_cap_gb) < qgb(sub.traffic_cap_gb)
             ensure_operation(policy, "decrease", gb_changed=gb_changed, days_changed=bool(end_date))
             if gb_changed:
@@ -938,7 +938,8 @@ def quote_operation(
             base = ts_to_tehran_date(int(sub.expired_at))
         elif action == "delete":
             ensure_operation(policy, "delete")
-            used = bytes_to_gb(_quote_used_bytes(sub, gateway))
+            used_bytes = _quote_used_bytes(sub, gateway)
+            used = bytes_to_gb(used_bytes)
             left = days_left(int(sub.expired_at), int(current.timestamp()))
             gb_refund, days_refund = refund_delete(sub.traffic_cap_gb, used, left)
             base = current.date()
@@ -946,13 +947,13 @@ def quote_operation(
             resulting_cap, resulting_exp = None, None
         elif action == "reset_traffic":
             ensure_operation(policy, "reset_traffic")
-            raw_used = _quote_used_bytes(sub, gateway)
-            used = bytes_to_gb(raw_used)
-            if raw_used <= 0:
+            used_bytes = _quote_used_bytes(sub, gateway)
+            used = bytes_to_gb(used_bytes)
+            if used_bytes <= 0:
                 message = "مصرفی برای ریست وجود ندارد"
                 cost = 0
             else:
-                cost = reset_cost_toman(raw_used, policy.price_per_gb)
+                cost = reset_cost_toman(used_bytes, policy.price_per_gb)
             charge = quote_charge(used or 0, 0, 0, 0, policy.price_per_gb, policy.price_per_day)
             charge = type(charge)(
                 need_gb=qgb(used or 0),
@@ -986,6 +987,7 @@ def quote_operation(
         "gb_refund": dec_str(gb_refund),
         "days_refund": days_refund,
         "used_gb": dec_str(used) if used is not None else None,
+        "used_bytes": used_bytes,
         "balance_toman": int(partner.balance_toman),
         "credit_gb": dec_str(credit_gb),
         "credit_days": credit_days,

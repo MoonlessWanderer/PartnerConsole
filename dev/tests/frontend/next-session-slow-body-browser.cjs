@@ -18,6 +18,7 @@ const suffix = randomBytes(4).toString("hex");
 const username = `review_stream_${suffix}`;
 const password = randomBytes(24).toString("base64url");
 const summaryUrl = `${api}/api/partner/home-summary`;
+const { chooseOrderDays } = require("./calendar-fixture.cjs");
 const exact = (page, name) => page.getByRole("button", { name, exact: true });
 
 async function apiRequest(endpoint, body, token) {
@@ -129,7 +130,7 @@ async function run() {
     const [quoteResponse] = await Promise.all([
       other.waitForResponse(response => response.url() === `${api}/api/partner/subscriptions/quote`
         && response.request().method() === "POST"),
-      exact(other, "۳۱ روز").click(),
+      chooseOrderDays(other, 31),
     ]);
     assert.equal(quoteResponse.status(), 200);
     const quote = await quoteResponse.json();

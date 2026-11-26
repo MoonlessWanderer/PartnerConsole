@@ -42,7 +42,7 @@ def run_migrations_online() -> None:
     if supplied is not None:
         migrate_connection(supplied)
         return
-    connectable = make_engine(settings.database_url)
+    connectable = make_engine(settings.database_url, sqlite_write=True)
     try:
         with connectable.connect() as connection:
             migrate_connection(connection)

@@ -267,8 +267,9 @@ function mountPartnerPage(f, pathname) {
   const pendingEffects = [];
   f.modules["next/navigation"] = { usePathname: () => pathname, useParams: () => ({ id: pathname.split("/")[3] }),
     useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push() {} }) };
-  f.modules["@/lib/format"] = { formatToman: String, formatDays: String, faDigits: String, formatAmount: (_asset, value) => String(value) };
+  f.modules["@/lib/format"] = { formatToman: String, formatDays: String, formatGb: String, faDigits: String, formatAmount: (_asset, value) => String(value) };
   f.modules["@/lib/management"] = f.compile("lib/management.ts");
+  f.modules["@/lib/partner-context"] = f.compile("lib/partner-context.ts");
   f.modules["@/components/Design"] = Object.fromEntries(
     ["ActionLink", "Facts", "PageHead", "ResponsiveTable", "Wallet"].map(name => [name, name]));
   f.modules["@/components/Management"] = Object.fromEntries(
@@ -323,7 +324,7 @@ test("wallet adjustment submits once and retains the partner identity from a par
     if (url.endsWith("/adjust/quote")) {
       quoteRequests++;
       assert.deepEqual(JSON.parse(options.body), { asset: "toman", amount: "4", product_id: null });
-      return { ok: true, json: async () => ({ asset: "toman", product_id: null, before: "10", amount: "4", after: "14", consent_token: "synthetic-consent" }) };
+      return { ok: true, json: async () => ({ partner_id: 7, asset: "toman", product_id: null, before: "10", amount: "4", after: "14", consent_token: "synthetic-consent" }) };
     }
     if (url.endsWith("/adjust")) {
       requests++;
@@ -355,6 +356,83 @@ test("wallet adjustment submits once and retains the partner identity from a par
   assert.equal(result.username, "shop7");
   assert.equal(result.banned, true);
   assert.equal(result.balance_toman, 14);
+});
+
+test("changing an adjustment invalidates any previous quote and only the displayed destination can be confirmed", async () => {
+  const quotes = [];
+  const commits = [];
+  const partner = { id: 7, username: "shop7", balance_toman: 10, credits: [
+    { id: 1, name: "Product One", credit_gb: "5.125", credit_days: 10 },
+    { id: 2, name: "Product Two", credit_gb: "2", credit_days: 20 },
+  ] };
+  const response = data => ({ ok: true, json: async () => data });
+  const f = fixture(async (url, options) => {
+    if (url.endsWith("/adjust/quote")) return new Promise(resolve => quotes.push({ resolve, body: JSON.parse(options.body) }));
+    if (url.endsWith("/adjust")) {
+      commits.push({ path: url.slice(url.indexOf("/api/")), body: JSON.parse(options.body) });
+      return response(partner);
+    }
+    return response(partner);
+  });
+  f.states.splice(0);
+  const page = mountPartnerPage(f, "/admin/partners/7/credits/adjust");
+  page.render();
+  await page.load();
+  page.mountAdjustment();
+  const find = (type, predicate = () => true) => f.nodes(page.render(), node => node.type === type && predicate(node.props))[0];
+  const change = (control, value) => control.props.onChange({ target: { value } });
+  const requestQuote = () => find("form").props.onSubmit({ preventDefault() {} });
+  const answer = (index, fields = {}) => {
+    const { body, resolve } = quotes[index];
+    resolve(response({ ...body, partner_id: 7, before: "20", after: "23", consent_token: `consent-${index}`, ...fields }));
+  };
+  change(find("NumericInput"), "0.001");
+  const first = requestQuote();
+  change(find("select", props => props.required), "2");
+  change(find("select", props => !props.required), "days");
+  change(find("NumericInput"), "3");
+  answer(0);
+  await first;
+  assert.equal(find("Modal"), undefined, "a late response for the old product must not open a review");
+
+  const wrong = requestQuote();
+  answer(1, { product_id: 1 });
+  await wrong;
+  assert.equal(find("Modal"), undefined, "a mismatched server destination must not be confirmable");
+
+  const canceled = requestQuote();
+  answer(2);
+  await canceled;
+  const staleConfirm = find("Button", props => props.children === "تأیید و ثبت تعدیل");
+  find("Modal").props.onClose();
+  await staleConfirm.props.onClick();
+  assert.equal(commits.length, 0, "closing the review invalidates its confirmation immediately");
+
+  const final = requestQuote();
+  answer(3);
+  await final;
+  const modal = find("Modal");
+  const [facts] = f.nodes(modal, node => node.type === "Facts");
+  assert.equal(facts.props.rows.find(([label]) => label === "محصول")[1], "Product Two");
+  assert.equal(facts.props.rows.find(([label]) => label === "نوع دارایی")[1], "اعتبار روز محصول");
+  await find("Button", props => props.children === "تأیید و ثبت تعدیل").props.onClick();
+  assert.equal(find("Modal")?.props.error, undefined);
+  assert.deepEqual(commits, [{ path: "/api/admin/partners/7/adjust", body: {
+    asset: "days", amount: "3", product_id: 2, consent_token: "consent-3",
+  } }]);
+});
+
+test("financial volume keeps six decimal places and distinguishes byte-scale differences", () => {
+  const f = fixture(async () => { throw Error("unexpected fetch"); });
+  const { formatAmount, formatGb } = f.compile("lib/format.ts");
+  for (const [input, expected] of [["0.001", "۰.۰۰۱"], ["0.000001", "۰.۰۰۰۰۰۱"],
+    ["5.125", "۵.۱۲۵"], ["5.126", "۵.۱۲۶"], ["1.126", "۱.۱۲۶"],
+    ["123456789012.345678", "۱۲۳۴۵۶۷۸۹۰۱۲.۳۴۵۶۷۸"], [1e-9, "۰.۰۰۰۰۰۰۰۰۱"]]) {
+    assert.equal(formatGb(input), `${expected} گیگ`);
+    assert.equal(formatAmount("gb", input), `+${expected} گیگ`);
+  }
+  assert.equal(formatAmount("gb", "-0.001000"), "-۰.۰۰۱ گیگ");
+  assert.equal(formatGb(null), "—");
 });
 
 test("modal names its dialog and places the error inside the active dialog", () => {

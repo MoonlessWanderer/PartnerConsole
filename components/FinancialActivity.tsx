@@ -66,7 +66,9 @@ export function ReceiptDialog({scope, reference, onClose}: {scope:Scope; referen
     <button className="pc-button pc-button-outline mt-4 w-full" type="button" onClick={onClose}>بستن</button>
   </Modal>;
 }
-export function ActivityTimeline({ scope, subscriptionId, partnerId, limit=12 }: { scope: Scope; subscriptionId?:number; partnerId?:number; limit?:number }) {
+export function ActivityTimeline({ scope, subscriptionId, partnerId, limit=12, refreshVersion=0 }: {
+  scope: Scope; subscriptionId?:number; partnerId?:number; limit?:number; refreshVersion?:number;
+}) {
   const [items,setItems]=useState<Receipt[]|null>(null);
   const [error,setError]=useState("");
   const [opened,setOpened]=useState<ReceiptRef|null>(null);
@@ -78,7 +80,7 @@ export function ActivityTimeline({ scope, subscriptionId, partnerId, limit=12 }:
     if(scope==="admin"&&partnerId)query.set("partner_id",String(partnerId));
     api<{items:Receipt[]}>(`/${scope}/finance/timeline?${query}`).then(result=>active&&setItems(result.items)).catch(err=>active&&setError(err.message));
     return()=>{active=false;};
-  },[scope,subscriptionId,partnerId,limit]);
+  },[scope,subscriptionId,partnerId,limit,refreshVersion]);
   return <section className="pc-card my-4"><h2 className="pc-section-title">روند رویدادهای مالی و اشتراک</h2>
     {error?<Banner>{error}</Banner>:items===null?<Skeleton label="در حال بارگیری رویدادها…" lines={2}/>:items.length===0?<p className="pc-quiet">هنوز رویدادی برای نمایش ثبت نشده است.</p>:<ol className="space-y-2">
       {items.map(item=><li key={`${item.source}:${item.id}`} className="pc-list-row" style={{display:"flex"}}><Icon name="clock"/><div className="flex-1 min-w-0"><strong>{eventName(item.kind)}</strong><p className="pc-quiet">{eventStatus(item.status)} · {formatDate(item.created_jalali)} {item.username&&<> · <bdi>{item.username}</bdi></>}</p></div><button type="button" className="pc-button pc-button-outline" onClick={()=>setOpened(item)}>رسید</button></li>)}

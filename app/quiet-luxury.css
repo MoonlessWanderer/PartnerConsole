@@ -463,9 +463,9 @@ a.pc-list-row:hover { background:var(--pc-icon-tint); }
 .pc-modal { color:var(--pc-text); }
 .pc-modal-overlay,.pc-drawer::backdrop { background:#16272572;backdrop-filter:blur(3px); }
 .pc-dialog-panel { animation:pc-dialog-enter .22s ease both; }
-.pc-dialog-panel button:hover { color:var(--pc-brand); }
 .pc-calendar { border:1px solid var(--pc-border);border-radius:14px;background:var(--pc-surface);padding:10px; }
 .pc-calendar-nav { display:flex;align-items:center;justify-content:space-between;gap:3px;margin-block-end:8px; }
+.pc-calendar-nav .pc-tool { flex:none; }
 .pc-calendar-choices { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px;max-width:210px;min-width:0; }
 .pc-calendar-choices select { font-size:12px;min-width:0;padding:6px; }
 .pc-calendar-day { min-height:44px;border-radius:10px;font-size:13px; }
@@ -503,7 +503,6 @@ a.pc-list-row:hover { background:var(--pc-icon-tint); }
   .pc-dialog-panel { border-radius:17px 17px 0 0; max-height:85dvh;padding:18px 14px calc(18px + env(safe-area-inset-bottom)); }
   .pc-modal { padding:0!important; }
   .pc-modal .pc-dialog-panel { animation:pc-sheet-enter .22s ease both; }
-  .pc-calendar .pc-calendar-nav .pc-tool { min-width:34px; }
   .pc-calendar .pc-input { padding-inline:4px; }
   .pc-form-pair:has(.pc-calendar) { grid-template-columns:minmax(0,1fr); }
 }

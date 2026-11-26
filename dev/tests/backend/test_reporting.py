@@ -61,7 +61,7 @@ def test_report_uses_definite_operations_and_tehran_registration_date(security_a
     assert Decimal(metrics["credit_gb"])==Decimal("3.75") and Decimal(metrics["credit_days"])==3
     assert Decimal(metrics["refund_gb"])==Decimal("1.75") and Decimal(metrics["refund_days"])==6
     assert result["excluded_operations"]==3 and result["total"]==4
-    assert result["partners"]==[] and result["filter_partners"]==[]
+    assert result["partners"]==[] and result["partner_total"]==0
     assert len(result["products"])==1 and Decimal(result["products"][0]["toman"])==95
     ar=client.get("/api/admin/reports"+query, headers=bearer("admin",ids["admin"]))
     assert ar.status_code==200, ar.text

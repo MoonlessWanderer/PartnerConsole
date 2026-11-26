@@ -87,6 +87,7 @@ backend/app/services/consent.py
 backend/app/services/money_sync.py
 backend/app/services/panels.py
 backend/app/services/partner_ban.py
+backend/app/services/partner_directory.py
 backend/app/services/present.py
 backend/app/services/product_edit.py
 backend/app/services/product_policy.py
@@ -96,6 +97,7 @@ backend/app/services/subscriptions.py
 backend/pyproject.toml
 components/Design.tsx
 components/DraftLeaveWarning.tsx
+components/FinanceOption.tsx
 components/FinancialActivity.tsx
 components/HomeSummary.tsx
 components/Icons.tsx
@@ -130,6 +132,7 @@ lib/attention.ts
 lib/format.ts
 lib/jalali.ts
 lib/management.ts
+lib/partner-context.ts
 lib/partner-dashboard.ts
 lib/types.ts
 next-env.d.ts

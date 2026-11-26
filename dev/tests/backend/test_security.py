@@ -46,7 +46,7 @@ def security_api(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "secret_key", TEST_KEY)
     monkeypatch.setattr(settings, "admin_jwt_secret", "")
     monkeypatch.setattr(settings, "partner_jwt_secret", "")
-    engine = make_engine(f"sqlite:///{(tmp_path / 'security.db').as_posix()}")
+    engine = make_engine(f"sqlite:///{(tmp_path / 'security.db').as_posix()}", sqlite_write=True)
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     with sessions() as db:
@@ -453,7 +453,7 @@ from sqlalchemy.orm import sessionmaker
 from app.core.database import make_engine
 from app.core.security import ensure_login_allowed, login_key
 from app.core.errors import AppError
-engine = make_engine(sys.argv[1])
+engine = make_engine(sys.argv[1], sqlite_write=True)
 sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 accepted = 0
 for n in range(3):

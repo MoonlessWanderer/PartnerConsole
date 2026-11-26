@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.config import settings
 from app.core.db_types import MYSQL_TABLE_OPTIONS
 from app.core.errors import AppError
+from app.core.search import contains_text
 from app.core.timeutil import (
     TZ, end_of_day_ts, format_datetime_jalali, format_jalali_date, format_jalali_ts,
     now_tehran, parse_jalali_to_date, today_tehran,
@@ -26,6 +27,7 @@ from app.core.timeutil import (
 from app.models import Panel, PanelOperation, Partner, PartnerProductCredit, PartnerProductPolicy, Product, Subscription, WalletLedger
 from app.models.notification_state import AccountNoticeEvent, NotificationRead
 from app.services.present import present_ledger, present_subscription
+from app.services.partner_directory import partner_search
 from app.services.product_policy import EffectivePolicy
 
 PURCHASES = ("create", "increase", "reset_traffic")
@@ -155,19 +157,27 @@ def _safe_date(timestamp):
         return None
 
 
-def report(db: Session, owner: int | None, product_id: int | None, start: str | None, end: str | None, limit: int, offset: int, *, admin: bool):
+def _report_groups(db, identity, name, model, filters, limit, offset):
+    domain = select(identity).select_from(PanelOperation).join(model, model.id == identity).where(*filters)
+    total = db.scalar(domain.with_only_columns(func.count(func.distinct(identity))))
+    query = domain.with_only_columns(identity.label("id"), name.label("name"), *_metrics_columns(db))
+    rows = db.execute(query.group_by(identity, name).order_by(identity).limit(limit).offset(offset))
+    return [{"id": row.id, "name": row.name, **_metrics(row)} for row in rows], int(total or 0)
+
+
+def report(db: Session, owner: int | None, product_id: int | None, start: str | None, end: str | None, limit: int, offset: int, *,
+           admin: bool, partner_limit: int = 20, partner_offset: int = 0, partner_q: str = "",
+           product_limit: int = 20, product_offset: int = 0, product_q: str = ""):
     left, right, dates = period(start, end)
     base = [*_op_filters(owner, product_id), PanelOperation.created_at >= left, PanelOperation.created_at < right]
     definite = [*base, PanelOperation.status == "completed", PanelOperation.kind.in_((*PURCHASES, *REFUNDS))]
     metrics = _metrics(db.execute(select(*_metrics_columns(db)).where(*definite)).one())
-    products = db.execute(select(PanelOperation.product_id.label("id"), Product.name.label("name"), *_metrics_columns(db))
-        .join(Product, Product.id == PanelOperation.product_id).where(*definite)
-        .group_by(PanelOperation.product_id, Product.name).order_by(PanelOperation.product_id)).all()
-    partners = []
+    product_filters = [*definite, contains_text(Product.name, product_q.strip())] if product_q.strip() else definite
+    products, product_total = _report_groups(db, PanelOperation.product_id, Product.name, Product, product_filters, product_limit, product_offset)
+    partners, partner_total = [], 0
     if admin:
-        partners = db.execute(select(PanelOperation.partner_id.label("id"), Partner.username.label("name"), *_metrics_columns(db))
-            .join(Partner, Partner.id == PanelOperation.partner_id).where(*definite)
-            .group_by(PanelOperation.partner_id, Partner.username).order_by(PanelOperation.partner_id)).all()
+        partner_filters = [*definite, partner_search(partner_q.strip())] if partner_q.strip() else definite
+        partners, partner_total = _report_groups(db, PanelOperation.partner_id, Partner.username, Partner, partner_filters, partner_limit, partner_offset)
     adjustment_filter = [*_ledger_filters(owner, product_id), WalletLedger.reason == "admin_adjust", WalletLedger.created_at >= left, WalletLedger.created_at < right]
     adjustments = db.execute(select(WalletLedger.asset, func.sum(case((WalletLedger.amount > 0, WalletLedger.amount), else_=0)).label("added"),
         func.sum(case((WalletLedger.amount < 0, -WalletLedger.amount), else_=0)).label("removed"))
@@ -175,20 +185,10 @@ def report(db: Session, owner: int | None, product_id: int | None, start: str | 
     rows = db.scalars(select(PanelOperation).where(*definite).order_by(PanelOperation.created_at.desc(), PanelOperation.id.desc()).limit(limit).offset(offset)).all()
     total = db.scalar(select(func.count()).select_from(PanelOperation).where(*definite)) or 0
     excluded = db.scalar(select(func.count()).select_from(PanelOperation).where(*base, PanelOperation.kind.in_((*PURCHASES, *REFUNDS)), PanelOperation.status != "completed")) or 0
-    # Available filter values are scoped to actual ownership (including old archived products).
-    product_query = select(Product.id, Product.name).order_by(Product.name)
-    if not admin:
-        product_query = product_query.where(or_(
-            Product.id.in_(select(PanelOperation.product_id).where(PanelOperation.partner_id == owner)),
-            Product.id.in_(select(PartnerProductCredit.product_id).where(PartnerProductCredit.partner_id == owner)),
-            Product.id.in_(select(Subscription.product_id).where(Subscription.partner_id == owner)),
-        ))
-    return {"period": dates, "metrics": metrics, "products": [{"id": r.id, "name": r.name, **_metrics(r)} for r in products],
-            "partners": [{"id": r.id, "name": r.name, **_metrics(r)} for r in partners],
+    return {"period": dates, "metrics": metrics, "products": products, "product_total": product_total,
+            "partners": partners, "partner_total": partner_total,
             "adjustments": [{"asset": r.asset, "added": _number(r.added), "removed": _number(r.removed)} for r in adjustments],
-            "items": [operation_receipt(r) for r in rows], "total": int(total), "excluded_operations": int(excluded),
-            "filter_products": [{"id": r.id, "name": r.name} for r in db.execute(product_query)],
-            "filter_partners": [{"id": r.id, "name": r.username} for r in db.execute(select(Partner.id, Partner.username).order_by(Partner.username))] if admin else []}
+            "items": [operation_receipt(r) for r in rows], "total": int(total), "excluded_operations": int(excluded)}
 
 
 def _ledger_item(row):

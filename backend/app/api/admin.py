@@ -1,13 +1,14 @@
 import re
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload, load_only, selectinload
 
 from app.api.deps import current_admin
 from app.core.crypto import encrypt_secret
-from app.core.deps import get_db
+from app.core.deps import get_db, writes_on_get
 from app.core.errors import AppError, public_error
 from app.core.search import contains_text
 from app.core.security import (
@@ -41,6 +42,7 @@ from app.services.panels import (
     plan_warnings,
 )
 from app.services.billing import dec_str
+from app.services.partner_directory import PartnerStatus, partner_filters
 from app.services.reporting import wallet_identity
 from app.services.present import present_ledger, present_panel, present_preset, present_product, present_subscription
 from app.services.product_edit import conflict, nonblank, update_product_fields
@@ -166,6 +168,7 @@ def test_panel(panel_id: int, db: Session = Depends(get_db), _: AdminUser = Depe
 
 
 @router.get("/panels/{panel_id}/plans")
+@writes_on_get
 def panel_plans(panel_id: int, db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
     panel = db.get(Panel, panel_id)
     if panel is None:
@@ -269,14 +272,27 @@ def update_product(
 
 
 @router.get("/products/{product_id}/partners")
-def product_partners(product_id: int, db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
+def product_partners(
+    product_id: int, db: Session = Depends(get_db), _: AdminUser = Depends(current_admin),
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
+    q: Annotated[str, Query(max_length=120)] = "", status: PartnerStatus = "all",
+):
     product = db.get(Product, product_id)
     if product is None:
         raise AppError("محصول پیدا نشد", 404)
-    partners = db.scalars(select(Partner).order_by(Partner.username)).all()
-    relations = {row.partner_id: row for row in db.scalars(select(PartnerProductPolicy).where(
-        PartnerProductPolicy.product_id == product.id)).all()}
-    return {"items": [relation_view(EffectivePolicy(product, partner, relations.get(partner.id))) for partner in partners]}
+    filters = partner_filters(q, status)
+    total = db.scalar(select(func.count()).select_from(Partner).where(*filters))
+    rows = db.execute(
+        select(Partner, PartnerProductPolicy)
+        .outerjoin(PartnerProductPolicy, and_(
+            PartnerProductPolicy.partner_id == Partner.id, PartnerProductPolicy.product_id == product_id,
+        ))
+        .options(load_only(Partner.id, Partner.username, Partner.display_name, Partner.banned, Partner.sales_suspended))
+        .where(*filters).order_by(Partner.username, Partner.id).limit(limit).offset(offset)
+    )
+    return {"items": [relation_view(EffectivePolicy(product, partner, relation)) for partner, relation in rows],
+            "total": total, "limit": limit, "offset": offset}
 
 
 @router.get("/products/{product_id}/partners/{partner_id}")
@@ -403,10 +419,22 @@ def _partner_credits(db: Session, partner: Partner) -> list[dict]:
 
 
 @router.get("/partners")
-def list_partners(db: Session = Depends(get_db), _: AdminUser = Depends(current_admin)):
-    rows = db.scalars(select(Partner).order_by(Partner.id.desc())).all()
-    counts = dict(db.execute(select(Subscription.partner_id, func.count()).group_by(Subscription.partner_id)).all())
-    return {"items": [_partner_view(row, counts.get(row.id, 0)) for row in rows]}
+def list_partners(
+    db: Session = Depends(get_db), _: AdminUser = Depends(current_admin),
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
+    q: Annotated[str, Query(max_length=120)] = "", status: PartnerStatus = "all",
+):
+    filters = partner_filters(q, status)
+    total = db.scalar(select(func.count()).select_from(Partner).where(*filters))
+    rows = db.execute(
+        select(Partner.id, Partner.username, Partner.display_name, Partner.balance_toman, Partner.banned, Partner.sales_suspended)
+        .where(*filters).order_by(Partner.id.desc()).limit(limit).offset(offset)
+    ).mappings().all()
+    counts = dict(db.execute(select(Subscription.partner_id, func.count())
+        .where(Subscription.partner_id.in_([row.id for row in rows])).group_by(Subscription.partner_id)).all()) if rows else {}
+    return {"items": [{**row, "subscription_count": counts.get(row.id, 0)} for row in rows],
+            "total": total, "limit": limit, "offset": offset}
 
 
 def present_ledger_created(partner: Partner) -> str | None:

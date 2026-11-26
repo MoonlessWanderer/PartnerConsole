@@ -5,7 +5,7 @@ import { DraftLeaveWarning } from "@/components/DraftLeaveWarning";
 import { PageHead, Facts, WalletDebit } from "@/components/Design";
 import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { JalaliDateField } from "@/components/JalaliDateField";
+import { JalaliDateField, useCalendarDisclosure } from "@/components/JalaliDateField";
 import { PurchaseWalletBreakdown } from "@/components/PurchaseWalletBreakdown";
 import { FinancialValue, usePreferences } from "@/components/Preferences";
 import { Skeleton, Banner, NumericInput, numericInputError } from "@/components/ui";
@@ -13,6 +13,7 @@ import styles from "@/components/SubscriptionPurchase.module.css";
 import { api, ApiError, sessionToken } from "@/lib/api";
 import { formatDate, formatDays, formatGb, formatToman } from "@/lib/format";
 import { addJalaliDays, parseJalali, todayJalali } from "@/lib/jalali";
+import { presetIssue, type Preset } from "@/lib/management";
 import type { Product, Quote } from "@/lib/types";
 
 type PurchaseQuote = Quote & { gb_cost_toman: number; days_cost_toman: number };
@@ -20,6 +21,10 @@ type PurchaseQuote = Quote & { gb_cost_toman: number; days_cost_toman: number };
 const usernamePattern = "[A-Za-z0-9_]{3,32}";
 const validUsername = new RegExp(`^${usernamePattern}$`);
 const initialTrafficGb = "10";
+
+function presetFields(preset: Preset, today: string) {
+  return { traffic_cap_gb: preset.traffic_cap_gb, end_date: addJalaliDays(today, preset.days) };
+}
 
 export default function NewSubscriptionPage() {
   return <Suspense fallback={<Skeleton/>}><NewSubscriptionForm/></Suspense>;
@@ -31,10 +36,10 @@ function NewSubscriptionForm() {
   const requestedPreset = query.get("preset");
   const {privacy,setPrivacy} = usePreferences();
   const [reviewSession] = useState(sessionToken);
-  const [today] = useState(todayJalali);
+  const today = todayJalali();
   const [products, setProducts] = useState<Product[] | null>(null);
   const [draft, setDraft] = useState({ product_id: 0, username: "", traffic_cap_gb: initialTrafficGb, end_date: "", note: "" });
-  const [calendarOpen, setCalendarOpen] = useState(false);
+  const { open: calendarOpen, calendarId, triggerProps, close: closeCalendar } = useCalendarDisclosure<"end">("purchase-calendar");
   const [reviewOpen, setReviewOpen] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const [quoteVersion, setQuoteVersion] = useState(0);
@@ -43,13 +48,13 @@ function NewSubscriptionForm() {
   const [followUp, setFollowUp] = useState("");
   const [pending, setPending] = useState(false);
   const submitting = useRef(false);
-  const dateControl = useRef<HTMLButtonElement>(null);
 
   const request = useMemo(() => ({ draft, version: quoteVersion }), [draft, quoteVersion]);
   const [review, setReview] = useState<{ request: typeof request; quote?: PurchaseQuote; error?: string } | null>(null);
   const quote = review?.request === request ? review.quote : undefined;
   const quoteError = review?.request === request ? review.error : undefined;
   const product = products?.find((item) => item.id === draft.product_id);
+  const presets = (product?.presets ?? []).filter(preset => preset.active).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
   const canQuote = !!product && validUsername.test(draft.username) && !numericInputError(draft.traffic_cap_gb,{min:1,max:1_000_000,step:"0.000001",required:true}) && !!parseJalali(draft.end_date) && draft.end_date > today;
   const inputsLocked = pending || Boolean(followUp);
   const dirty = Boolean(draft.username || draft.note || draft.end_date) ||
@@ -64,15 +69,25 @@ function NewSubscriptionForm() {
       if (!current) return;
       const active = data.items.filter((item) => item.can_create ?? item.active);
       setProducts(active);
-      const chosen=active.find(item=>String(item.id)===requestedProduct)??active[0];
-      const preset=chosen?.presets?.find(item=>item.active&&String(item.id)===requestedPreset);
-      if(chosen)setDraft(old=>({...old,product_id:chosen.id,...(preset?{traffic_cap_gb:preset.traffic_cap_gb,end_date:addJalaliDays(today,preset.days)}:{})}));
-      if(requestedProduct && !active.some(item=>String(item.id)===requestedProduct))setError("محصول انتخاب‌شده اکنون برای ساخت مجاز نیست.");
+      const chosen = active.find(item => String(item.id) === requestedProduct) ?? active[0];
+      const unavailableProduct = requestedProduct !== null && String(chosen?.id) !== requestedProduct;
+      const preset = unavailableProduct ? undefined : chosen?.presets?.find(item => item.active && String(item.id) === requestedPreset);
+      const issue = chosen && preset ? presetIssue(chosen, preset) : "الگوی انتخاب‌شده برای این محصول در دسترس نیست.";
+      const fields = preset && !issue ? presetFields(preset, todayJalali()) : {};
+      if (chosen) {
+        setDraft(old => ({
+          ...old,
+          product_id: chosen.id,
+          ...fields,
+        }));
+      }
+      if (unavailableProduct) setError("محصول انتخاب‌شده اکنون برای ساخت مجاز نیست.");
+      else if (requestedPreset && issue) setError(issue);
     }).catch((err) => {
       if (current) setError(err.message);
     });
     return () => { current = false; };
-  }, [reviewSession, requestedProduct, requestedPreset, today]);
+  }, [reviewSession, requestedProduct, requestedPreset]);
 
   useEffect(() => {
     if (!canQuote) return;
@@ -105,9 +120,13 @@ function NewSubscriptionForm() {
     setReprice("");
   }
 
-  function chooseEnd(value: string) {
-    change("end_date", value);
-    setCalendarOpen(false);
+  function choosePreset(preset: Preset) {
+    const fields = presetFields(preset, todayJalali());
+    setDraft(old => ({ ...old, ...fields }));
+    setError("");
+    setReprice("");
+    setReview(null);
+    closeCalendar(false);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -167,7 +186,22 @@ function NewSubscriptionForm() {
               <div><dt>اعتبار روز</dt><dd>{<FinancialValue>{product.credit_days == null ? "—" : formatDays(product.credit_days)}</FinancialValue>}</dd></div>
             </dl>}
             {product && (product.min_order_gb!=null||product.max_order_gb!=null||product.min_order_days!=null||product.max_order_days!=null)&&<p className="pc-quiet">حدود سفارش: {product.min_order_gb!=null?`حداقل ${formatGb(product.min_order_gb)}`:"بدون حداقل تجاری"} · {product.max_order_gb!=null?`حداکثر ${formatGb(product.max_order_gb)}`:"بدون حداکثر تجاری حجم"} · {product.min_order_days!=null?`حداقل ${formatDays(product.min_order_days)}`:""} {product.max_order_days!=null?`حداکثر ${formatDays(product.max_order_days)}`:""}</p>}
-            {!!product?.presets?.filter(value=>value.active).length&&<div className={styles.field}><label>الگوهای سفارش مدیر</label><div className="flex flex-wrap gap-2">{product.presets.filter(value=>value.active).map(preset=><button type="button" key={preset.id} className="pc-button pc-button-outline" onClick={()=>{setDraft(old=>({...old,traffic_cap_gb:preset.traffic_cap_gb,end_date:addJalaliDays(today,preset.days)}));setReview(null);}}>{preset.title} · {formatGb(preset.traffic_cap_gb)} · {formatDays(preset.days)}</button>)}</div></div>}
+            {product && presets.length > 0 && <div className={styles.field}>
+              <span className={styles.fieldLabel} id="purchase-presets">الگوهای سفارش مدیر</span>
+              <div className="flex flex-wrap gap-2" role="group" aria-labelledby="purchase-presets">
+                {presets.map(preset => {
+                  const issue = presetIssue(product, preset);
+                  const reasonId = `purchase-preset-reason-${preset.id}`;
+                  return <div key={preset.id} className="grid gap-1">
+                    <button type="button" className="pc-button pc-button-outline" disabled={!!issue}
+                      aria-describedby={issue ? reasonId : undefined} onClick={() => choosePreset(preset)}>
+                      {preset.title} · {formatGb(preset.traffic_cap_gb)} · {formatDays(preset.days)}
+                    </button>
+                    {issue && <span id={reasonId} className="pc-quiet">{issue}</span>}
+                  </div>;
+                })}
+              </div>
+            </div>}
             <div className={styles.fieldsRow}>
               <div className={styles.field}>
                 <label htmlFor="purchase-username">نام کاربری</label>
@@ -184,25 +218,18 @@ function NewSubscriptionForm() {
             <p className={styles.hint} id="purchase-username-hint">۳ تا ۳۲ نویسه از حروف انگلیسی، عدد یا زیرخط</p>
             <div className={styles.field}>
               <div className={styles.fieldLabel} id="purchase-expiry">تاریخ پایان شمسی</div>
-              <div className={styles.dateActions}>
-                <button type="button" ref={dateControl} className={styles.dateToggle} onClick={() => setCalendarOpen(!calendarOpen)}
-                  aria-controls="purchase-calendar" aria-expanded={calendarOpen}>
+              <div>
+                <button type="button" className={styles.dateToggle} {...triggerProps("end")}>
                   <svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4">
                     <rect x="3" y="5" width="14" height="12" rx="2" />
                     <path strokeLinecap="round" d="M3 9h14M7 3v4m6-4v4" />
                   </svg>
                   {draft.end_date ? <bdi dir="ltr">{formatDate(draft.end_date)}</bdi> : "انتخاب تاریخ"}
                 </button>
-                <div className={styles.terms} role="group" aria-label="مدت‌های پیشنهادی">
-                  {[31, 62, 93].map((days) => {
-                    const last = addJalaliDays(today, days);
-                    return <button type="button" key={days} aria-pressed={draft.end_date === last} onClick={() => chooseEnd(last)}>{formatDays(days)}</button>;
-                  })}
-                </div>
               </div>
-              <div id="purchase-calendar" hidden={!calendarOpen} role="group" aria-labelledby="purchase-expiry">
-                {calendarOpen && <JalaliDateField value={draft.end_date} minExclusive={today}
-                  onChange={(value) => { chooseEnd(value); dateControl.current?.focus(); }} />}
+              <div id={calendarId} hidden={!calendarOpen} role="group" aria-labelledby="purchase-expiry">
+                {calendarOpen && <JalaliDateField value={draft.end_date} minExclusive={today} onEscape={closeCalendar}
+                  onChange={(value) => { change("end_date", value); closeCalendar(); }} />}
               </div>
             </div>
             <details className={styles.note}>

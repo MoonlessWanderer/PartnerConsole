@@ -4,10 +4,10 @@ import { FormEvent, Suspense, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { api, sessionToken } from "@/lib/api";
 import { formatDays, formatGb, formatInt } from "@/lib/format";
-import { operationLabels, type ManagedProduct, type PartnerProductRelation, type Permission, type Preset, type ProductSave, type ProductPatch, changedEditFields, editDifferences, reconcileEdit, type EditChoices, type EditField } from "@/lib/management";
+import { operationLabels, type ManagedProduct, type PartnerProductRelation, type Permission, type Preset, type ProductSave, type ProductPatch, PAGE_SIZE, changedEditFields, editDifferences, reconcileEdit, type EditChoices, type EditField } from "@/lib/management";
 import { Badge, Banner, Button, Field, NumericInput, inputClass } from "@/components/ui";
 import { Facts, PageHead } from "@/components/Design";
-import { EditConflictReview, isEditConflict, useEditRecord, ManagementLoading, PrivacyGate, ProductBadge, RelationEditor } from "@/components/Management";
+import { createRelationEditorStore, EditConflictReview, isEditConflict, useEditRecord, ManagementLoading, Pagination, PrivacyGate, ProductBadge, RelationEditor } from "@/components/Management";
 import { FluidTabs, usePreferences } from "@/components/Preferences";
 import { Modal } from "@/components/Modal";
 
@@ -171,8 +171,13 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
   const {privacy}=usePreferences();
   const [draft,setDraft] = useState(() => productDraft(initial));
   const [limitError,setLimitError]=useState<{field:string;message:string}|null>(null);
-  const [relations,setRelations]=useState<PartnerProductRelation[]|null>(null);
-  const [relationError,setRelationError]=useState("");
+  const [relationPage,setRelationPage]=useState(1);
+  const [relationInput,setRelationInput]=useState("");
+  const [relationQuery,setRelationQuery]=useState("");
+  const [relationStatus,setRelationStatus]=useState("all");
+  const [relationDrafts]=useState(createRelationEditorStore);
+  type RelationPage={items:PartnerProductRelation[];total:number};
+  const [relationResponse,setRelationResponse]=useState<{key:string;data?:RelationPage;error?:string}>();
   const [presets,setPresets]=useState(initial.presets||[]);
   const [confirm,setConfirm]=useState<"archive"|"restore"|"disable"|"enable"|"reviewed"|null>(null);
   const reviewSession = useRef(sessionToken());
@@ -181,11 +186,22 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
   const statusDraft = changedEditFields(baseline,draft,productFieldGroups.status);
   const statusDraftDirty = Object.keys(statusDraft).length > 0;
   const blocked = pending || review.active;
+  const relationMode=tab==="access"?"access":tab==="rates"&&!privacy?"rates":null;
+  const relationRequest=route+"/partners?"+new URLSearchParams({q:relationQuery,status:relationStatus,
+    limit:String(PAGE_SIZE),offset:String((relationPage-1)*PAGE_SIZE)});
+  const relationKey=relationMode ? relationMode+":"+relationRequest : "";
+  const currentRelations=relationResponse?.key===relationKey?relationResponse:undefined;
+  const relationPageCount=Math.max(1,Math.ceil((currentRelations?.data?.total??0)/PAGE_SIZE));
   useEffect(()=>{
+    if(!relationKey)return;
     let alive=true;
-    api<{items:PartnerProductRelation[]}>(route+"/partners").then(data=>{if(alive)setRelations(data.items);}).catch(err=>{if(alive)setRelationError(err.message);});
+    api<RelationPage>(relationRequest).then(data=>{if(alive)setRelationResponse({key:relationKey,data});})
+      .catch(err=>{if(alive)setRelationResponse({key:relationKey,error:err.message});});
     return()=>{alive=false;};
-  },[route]);
+  },[relationKey,relationRequest]);
+  useEffect(()=>{
+    if(currentRelations?.data&&relationPage>relationPageCount)setRelationPage(relationPageCount);
+  },[currentRelations?.data,relationPage,relationPageCount]);
 
   function updateField<K extends ProductField>(field: K, value: ProductDraft[K]) {
     setDraft(previous => ({...previous, [field]:value}));
@@ -193,12 +209,6 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
 
   function installProduct(latest: ManagedProduct) {
     setProduct(latest);
-    setRelations(old => old?.map(row => ({
-      ...row,
-      effective_price_per_gb:row.price_per_gb ?? latest.price_per_gb,
-      effective_price_per_day:row.price_per_day ?? latest.price_per_day,
-      effective_purchase_allowed:row.purchase_allowed ?? (latest.purchase_access === "all"),
-    })) ?? null);
   }
 
   async function save(section: ProductSection, intent?: StatusIntent) {
@@ -237,9 +247,6 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
     setNotice("انتخاب‌ها در فرم اعمال شد. برای ثبت پیش‌نویس، بخش مورد نظر را ذخیره کنید.");
   }
 
-  function updateRelation(value:PartnerProductRelation){
-    setRelations(old=>old?.map(row=>row.partner_id===value.partner_id&&row.version<=value.version?value:row)??null);
-  }
   function updatePreset(value:Preset){setPresets(old=>old.some(p=>p.id===value.id)?old.map(p=>p.id===value.id?value:p):[...old,value]);}
   const formSubmit=(section: ProductSection)=>(e:FormEvent)=>{e.preventDefault();void save(section);};
 
@@ -258,8 +265,21 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
   }
 
   function relationList(mode:"rates"|"access"){
-    return relationError?<Banner>{relationError}</Banner>:relations===null?<ManagementLoading label="در حال دریافت همکاران…"/>:
-      !relations.length?<p className="pc-card pc-quiet">همکاری برای تنظیم دسترسی یا تعرفه وجود ندارد.</p>:<div className="pc-grid-two">{relations.map(row=><RelationEditor key={row.partner_id} productId={product.id} relation={row} mode={mode} onSaved={updateRelation} title={<>{row.display_name&&<>{row.display_name} · </>}<bdi dir="ltr">{row.username}</bdi></>}/>)}</div>;
+    const data=currentRelations?.data;
+    return <div className="space-y-4">
+      <form className="pc-card flex flex-wrap items-end gap-3" role="search" onSubmit={e=>{e.preventDefault();setRelationQuery(relationInput.trim());setRelationPage(1);}}>
+        <div className="grow min-w-0"><Field label="جست‌وجوی همکار"><input className={inputClass} maxLength={120} placeholder="نام یا نام کاربری" value={relationInput} onChange={e=>setRelationInput(e.target.value)}/></Field></div>
+        <Field label="وضعیت همکار"><select className={inputClass} value={relationStatus} onChange={e=>{setRelationStatus(e.target.value);setRelationPage(1);}}><option value="all">همه</option><option value="active">فعال</option><option value="paused">فروش متوقف</option><option value="banned">حساب مسدود</option></select></Field>
+        <Button type="submit" tone="ghost">جست‌وجو</Button>
+        {(relationQuery||relationStatus!=="all")&&<Button type="button" tone="ghost" onClick={()=>{setRelationInput("");setRelationQuery("");setRelationStatus("all");setRelationPage(1);}}>پاک‌کردن</Button>}
+      </form>
+      {currentRelations?.error?<Banner>{currentRelations.error}</Banner>:!data||relationPage>relationPageCount?<ManagementLoading label="در حال دریافت همکاران…"/>:
+        !data.items.length?<p className="pc-card pc-quiet">{relationQuery||relationStatus!=="all"?"همکاری مطابق فیلتر پیدا نشد.":"همکاری برای تنظیم دسترسی یا تعرفه وجود ندارد."}</p>:<>
+          <div className="pc-grid-two">{data.items.map(row=><RelationEditor key={row.partner_id} productId={product.id} relation={row} mode={mode}
+            drafts={relationDrafts} baseProduct={product} title={<>{row.display_name&&<>{row.display_name} · </>}<bdi dir="ltr">{row.username}</bdi></>}/>)}</div>
+          <Pagination current={relationPage} pages={relationPageCount} total={data.total} onChange={setRelationPage}/>
+        </>}
+    </div>;
   }
   return <div className="space-y-4">
     <PageHead title={product.name} description="تنظیمات محصول" back={{href:back,label:"محصولات"}} action={<ProductBadge product={product}/>}/>
@@ -303,7 +323,7 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
         <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={blocked||privacy}>ذخیرهٔ تعرفهٔ پایه</Button>
       </form>
       <h2 className="pc-section-title mt-4">تعرفهٔ اختصاصی همکاران</h2>
-      {relationList("rates")}</PrivacyGate>
+      {relationMode==="rates"&&relationList("rates")}</PrivacyGate>
     </div>
     <div id="product-panel-limits" hidden={tab!=="limits"} role="tabpanel" aria-labelledby="product-tab-limits">
       <form className="pc-card pc-form-card" onSubmit={saveLimits}>
@@ -331,7 +351,7 @@ function DetailForm({initial,back}:{initial:ManagedProduct;back:string}){
         <p className="pc-quiet">لغو خرید جدید، دارایی، اشتراک یا سوابق قبلی را حذف نمی‌کند. استثناهای زیر در هر دو صفحهٔ محصول و همکار یکسان هستند.</p>
         <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={blocked}>ذخیرهٔ سیاست</Button>
       </form>
-      {relationList("access")}
+      {relationMode==="access"&&relationList("access")}
     </div>
     <div id="product-panel-presets" hidden={tab!=="presets"} role="tabpanel" aria-labelledby="product-tab-presets" className="space-y-4">
       <section className="pc-card space-y-2"><h2 className="pc-section-title">سفارش‌های پیشنهادی</h2><p className="pc-quiet">هر الگو تنها فرم سفارش را پر می‌کند. ثبت خرید به بررسی محدودیت‌ها و رضایت مالی نیاز دارد.</p></section>

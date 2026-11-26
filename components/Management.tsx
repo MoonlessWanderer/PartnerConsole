@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useId, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useId, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { api, ApiError, sessionToken } from "@/lib/api";
 import { faDigits, formatInt, formatToman } from "@/lib/format";
 import { productStatus, productStatusLabels, partnerStatus, partnerStatusLabels, type ManagedProduct, type ManagedPartner, type PartnerProductRelation, type RelationPatch, changedEditFields, editDifferences, reconcileEdit, type EditChoices, type EditDifference, type EditField, type EditValue } from "@/lib/management";
@@ -26,8 +26,8 @@ export function PrivacyGate({children}:{children:ReactNode}) {
     <div key="financial-draft" hidden={privacy}>{children}</div>
   </>;
 }
-export function Pagination({current,pages,total,onChange}:{current:number;pages:number;total:number;onChange:(page:number)=>void}) {
-  return <nav aria-label="صفحه‌بندی" className="pc-card flex flex-wrap items-center justify-between gap-3">
+export function Pagination({current,pages,total,onChange,label="صفحه‌بندی"}:{current:number;pages:number;total:number;onChange:(page:number)=>void;label?:string}) {
+  return <nav aria-label={label} className="pc-card flex flex-wrap items-center justify-between gap-3">
     <span className="pc-quiet" role="status">{formatInt(total)} نتیجه · صفحهٔ {formatInt(current)} از {formatInt(pages)}</span>
     <div className="flex flex-wrap gap-2"><Button tone="ghost" disabled={current===1} onClick={()=>onChange(current-1)}>قبلی</Button><Button tone="ghost" disabled={current===pages} onClick={()=>onChange(current+1)}>بعدی</Button></div>
   </nav>;
@@ -44,30 +44,38 @@ export function isEditConflict(error: unknown): error is ApiError {
 }
 
 type LatestEditRecord<T> = { latest: T | null; error: string; loading: boolean; message: string };
+
+async function loadEditRecord<T>(
+  session: string | null, read: (session: string | null) => Promise<T>, setReview: (state: LatestEditRecord<T>) => void,
+  message: string, known?: T,
+) {
+  if (sessionToken() !== session) {
+    setReview({latest: null, message, error: "نشست تغییر کرده است. دوباره وارد صفحه شوید.", loading: false});
+    return;
+  }
+  if (known !== undefined) {
+    setReview({latest: known, message, error: "", loading: false});
+    return;
+  }
+  setReview({latest: null, message, error: "", loading: true});
+  try {
+    const latest = await read(session);
+    if (sessionToken() !== session) throw new Error("نشست تغییر کرده است. دوباره وارد صفحه شوید.");
+    setReview({latest, message, error: "", loading: false});
+  } catch (error) {
+    setReview({latest: null, message, error: error instanceof Error ? error.message : "", loading: false});
+  }
+}
+
 export function useEditRecord<T>(read: (session: string | null) => Promise<T>) {
   const [review, setReview] = useState<LatestEditRecord<T> | null>(null);
   const inFlight = useRef(false);
   const originalSession = useRef(sessionToken());
   async function load(message: string, known?: T) {
     if (inFlight.current) return;
-    const session = originalSession.current;
-    if (sessionToken() !== session) {
-      setReview({latest: null, message, error: "نشست تغییر کرده است. دوباره وارد صفحه شوید.", loading: false});
-      return;
-    }
-    if (known !== undefined) {
-      setReview({latest: known, message, error: "", loading: false});
-      return;
-    }
     inFlight.current = true;
-    setReview({latest: null, message, error: "", loading: true});
     try {
-      const latest = await read(session);
-      if (sessionToken() !== session) throw new Error("نشست تغییر کرده است. دوباره وارد صفحه شوید.");
-      setReview({latest, message, error: "", loading: false});
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : "";
-      setReview({latest: null, message, error: detail, loading: false});
+      await loadEditRecord(originalSession.current, read, setReview, message, known);
     } finally {
       inFlight.current = false;
     }
@@ -87,13 +95,17 @@ function EditValueText({value, field}: {value: EditValue; field: EditField}) {
   return field.financial ? <FinancialValue>{text}</FinancialValue> : <bdi className="break-words whitespace-pre-wrap">{text}</bdi>;
 }
 
-export function EditConflictReview<T, K extends string>({review, retry, compare, apply}: {
+export function EditConflictReview<T, K extends string>({review, retry, compare, apply, savedChoices, onChoicesChange}: {
   review: LatestEditRecord<T>;
   retry: () => void;
   compare: (latest: T) => EditDifference<K>[];
   apply: (latest: T, choices: EditChoices<K>) => void;
+  savedChoices?: EditChoices<K>;
+  onChoicesChange?: (choices: EditChoices<K>) => void;
 }) {
-  const [choices, setChoices] = useState<EditChoices<K>>({});
+  const [localChoices, setLocalChoices] = useState<EditChoices<K>>({});
+  const choices = savedChoices ?? localChoices;
+  const setChoices = onChoicesChange ?? setLocalChoices;
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const {privacy} = usePreferences();
@@ -147,87 +159,138 @@ const relationDraft = (relation: PartnerProductRelation) => ({
 });
 type RelationKey = keyof ReturnType<typeof relationDraft>;
 
-export function RelationEditor({productId,relation,title,mode="both",onSaved}:{
+type RelationEditorState = {
+  baseline: PartnerProductRelation;
+  draft: ReturnType<typeof relationDraft>;
+  review: LatestEditRecord<PartnerProductRelation> | null;
+  reviewChoices: EditChoices<RelationKey>;
+  error: string;
+  notice: string;
+  pending: boolean;
+};
+
+export function createRelationEditorStore() {
+  const states = new Map<string, RelationEditorState>();
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    session: sessionToken(),
+    get: (key: string) => states.get(key),
+    set(key: string, state: RelationEditorState) {
+      states.set(key, state);
+      for (const listener of listeners.get(key) ?? []) listener();
+    },
+    subscribe(key: string, listener: () => void) {
+      const active = listeners.get(key) ?? new Set<() => void>();
+      active.add(listener);
+      listeners.set(key, active);
+      return () => {
+        active.delete(listener);
+        if (!active.size) listeners.delete(key);
+      };
+    },
+  };
+}
+
+export function RelationEditor({productId,relation,title,mode="both",onSaved,drafts,baseProduct}:{
   productId:number; relation:PartnerProductRelation; title:ReactNode;
-  mode?:"both"|"rates"|"access"; onSaved:(value:PartnerProductRelation)=>void;
+  mode?:"both"|"rates"|"access"; onSaved?:(value:PartnerProductRelation)=>void;
+  drafts?:ReturnType<typeof createRelationEditorStore>;
+  baseProduct?:Pick<ManagedProduct,"price_per_gb"|"price_per_day"|"purchase_access">;
 }) {
-  const [baseline,setBaseline]=useState(relation);
-  const [draft,setDraft]=useState(()=>relationDraft(relation));
-  const [error,setError]=useState("");
-  const [notice,setNotice]=useState("");
-  const [pending,setPending]=useState(false);
+  const [localStore]=useState(createRelationEditorStore);
+  const store=drafts??localStore;
+  const key=`${productId}:${relation.partner_id}`;
+  const initial=useMemo<RelationEditorState>(()=>({
+    baseline:relation,draft:relationDraft(relation),review:null,reviewChoices:{},error:"",notice:"",pending:false,
+  }),[relation]);
+  const subscribe=useCallback((listener:()=>void)=>store.subscribe(key,listener),[store,key]);
+  const read=useCallback(()=>store.get(key)??initial,[store,key,initial]);
+  const {baseline,draft,error,notice,pending,review,reviewChoices}=useSyncExternalStore(subscribe,read,()=>initial);
   const {privacy}=usePreferences();
-  const inFlight=useRef(false);
-  const logSession=useRef(sessionToken());
   const route = `/admin/products/${productId}/partners/${relation.partner_id}`;
-  const review = useEditRecord(session => api<PartnerProductRelation>(route,{reviewSession:session}));
-  const fields = relationFields;
-  const scope = fields.filter(field => mode === "both" || (mode === "access") === (field.key === "purchase_allowed"));
+  const scope = relationFields.filter(field => mode === "both" || (mode === "access") === (field.key === "purchase_allowed"));
   const baselineDraft = relationDraft(baseline);
   const changes = changedEditFields(baselineDraft,draft,scope);
   const dirty = Object.keys(changes).length > 0;
   const stale = baseline.version < relation.version;
-  const blocked = pending || review.active;
+  const blocked = pending || !!review;
+  const visible = relation.version < baseline.version ? baseline : relation;
+  const effectiveAccess=baseProduct ? visible.purchase_allowed ?? (baseProduct.purchase_access==="all") : visible.effective_purchase_allowed;
+  const effectiveGb=baseProduct ? visible.price_per_gb_exact ?? visible.price_per_gb ?? baseProduct.price_per_gb : visible.effective_price_per_gb;
+  const effectiveDay=baseProduct ? visible.price_per_day_exact ?? visible.price_per_day ?? baseProduct.price_per_day : visible.effective_price_per_day;
 
   useEffect(() => {
-    if (stale && !dirty && !review.active && !inFlight.current) {
-      setBaseline(relation);
-      setDraft(relationDraft(relation));
+    const state=read();
+    if (state.baseline.version < relation.version && !state.review && !state.pending &&
+        !Object.keys(changedEditFields(relationDraft(state.baseline),state.draft,relationFields)).length) {
+      store.set(key,{...state,baseline:relation,draft:relationDraft(relation)});
     }
-  }, [relation, stale, dirty, review.active]);
+  }, [relation,read,store,key]);
+
+  function update(patch: Partial<RelationEditorState>) {
+    store.set(key,{...read(),...patch});
+  }
+
+  function loadReview(message:string, known?:PartnerProductRelation) {
+    if(read().review?.loading)return;
+    update({reviewChoices:{}});
+    return loadEditRecord(store.session,session=>api<PartnerProductRelation>(route,{reviewSession:session}),
+      review=>update({review}),message,known);
+  }
 
   async function save(e:FormEvent) {
     e.preventDefault();
-    if(inFlight.current||review.active||!dirty||((mode==="rates"||mode==="both")&&privacy)) return;
-    setError("");setNotice("");
+    const state=read();
+    if(state.pending||state.review||!dirty||(mode!=="access"&&privacy)) return;
+    update({error:"",notice:""});
     if (stale) {
-      void review.load("این رابطه پس از دریافت شما تغییر کرده است؛ نسخهٔ تازه را بررسی کنید.", relation);
+      void loadReview("این رابطه پس از دریافت شما تغییر کرده است؛ نسخهٔ تازه را بررسی کنید.", relation);
       return;
     }
     const body:RelationPatch&{version:number}={version:baseline.version};
     if(changes.purchase_allowed!==undefined)body.purchase_allowed=changes.purchase_allowed==="default"?null:changes.purchase_allowed==="allow";
     if(changes.price_per_gb!==undefined)body.price_per_gb=changes.price_per_gb.trim()||null;
     if(changes.price_per_day!==undefined)body.price_per_day=changes.price_per_day.trim()||null;
-    inFlight.current=true;setPending(true);
+    update({pending:true});
     try {
-      const saved=await api<PartnerProductRelation>(route,{method:"PATCH",body,reviewSession:logSession.current});
-      onSaved(saved);setBaseline(saved);setDraft(relationDraft(saved));
-      setNotice("تنظیمات همین رابطه ذخیره شد.");
+      const saved=await api<PartnerProductRelation>(route,{method:"PATCH",body,reviewSession:store.session});
+      const keep=changedEditFields(baselineDraft,draft,relationFields.filter(field=>!scope.includes(field)));
+      update({baseline:saved,draft:{...relationDraft(saved),...keep},notice:"تنظیمات همین رابطه ذخیره شد."});
+      onSaved?.(saved);
     } catch(err) {
-      if (isEditConflict(err)) void review.load(err.message);
-      else setError(err instanceof Error?err.message:"ذخیرهٔ رابطهٔ همکار ناموفق بود.");
-    } finally {inFlight.current=false;setPending(false);}
+      if (isEditConflict(err)) void loadReview(err.message);
+      else update({error:err instanceof Error?err.message:"ذخیرهٔ رابطهٔ همکار ناموفق بود."});
+    } finally {update({pending:false});}
   }
 
   function applyLatest(latest:PartnerProductRelation, choices:EditChoices<RelationKey>) {
     if (relation.version > latest.version) {
-      void review.load("این رابطه دوباره تغییر کرده است؛ آخرین نسخه را بررسی کنید.",relation);
+      void loadReview("این رابطه دوباره تغییر کرده است؛ آخرین نسخه را بررسی کنید.",relation);
       return;
     }
-    setDraft(reconcileEdit(baselineDraft,draft,relationDraft(latest),fields,choices));
-    setBaseline(latest);
-    onSaved(latest);
-    review.clear();
-    setNotice("انتخاب‌ها در فرم اعمال شد. برای ثبت پیش‌نویس، تنظیمات را ذخیره کنید.");
+    update({baseline:latest,draft:reconcileEdit(baselineDraft,draft,relationDraft(latest),relationFields,choices),review:null,reviewChoices:{},
+      notice:"انتخاب‌ها در فرم اعمال شد. برای ثبت پیش‌نویس، تنظیمات را ذخیره کنید."});
+    onSaved?.(latest);
   }
 
   return <form className="pc-card pc-form-card space-y-3" onSubmit={save}>
     <div className="flex flex-wrap gap-2 items-center justify-between">
-      <strong>{title}</strong><Badge tone={relation.effective_purchase_allowed?"ok":"slate"}>{relation.effective_purchase_allowed?"خرید مجاز":"خرید غیرمجاز"}</Badge>
+      <strong>{title}</strong><Badge tone={effectiveAccess?"ok":"slate"}>{effectiveAccess?"خرید مجاز":"خرید غیرمجاز"}</Badge>
     </div>
-    {mode!=="rates" && <Field label="دسترسی خرید اشتراک جدید"><select className={inputClass} value={draft.purchase_allowed} onChange={e=>setDraft({...draft,purchase_allowed:e.target.value})} disabled={blocked}>
+    {mode!=="rates" && <Field label="دسترسی خرید اشتراک جدید"><select className={inputClass} value={draft.purchase_allowed} onChange={e=>update({draft:{...draft,purchase_allowed:e.target.value}})} disabled={blocked}>
       <option value="default">ارث‌بری سیاست محصول</option><option value="allow">اجازهٔ اختصاصی</option><option value="deny">عدم اجازهٔ اختصاصی</option>
     </select></Field>}
     {mode!=="access" && <>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="نرخ اختصاصی هر گیگ (تومان)"><NumericInput className={inputClass+" pc-financial-input"} min="0" max="9223372036854775807" step="1" placeholder="ارث‌بری نرخ پایه" value={privacy?"":draft.price_per_gb} onChange={e=>setDraft({...draft,price_per_gb:e.target.value})} disabled={blocked||privacy}/></Field>
-        <Field label="نرخ اختصاصی هر روز (تومان)"><NumericInput className={inputClass+" pc-financial-input"} min="0" max="9223372036854775807" step="1" placeholder="ارث‌بری نرخ پایه" value={privacy?"":draft.price_per_day} onChange={e=>setDraft({...draft,price_per_day:e.target.value})} disabled={blocked||privacy}/></Field>
+        <Field label="نرخ اختصاصی هر گیگ (تومان)"><NumericInput className={inputClass+" pc-financial-input"} min="0" max="9223372036854775807" step="1" placeholder="ارث‌بری نرخ پایه" value={privacy?"":draft.price_per_gb} onChange={e=>update({draft:{...draft,price_per_gb:e.target.value}})} disabled={blocked||privacy}/></Field>
+        <Field label="نرخ اختصاصی هر روز (تومان)"><NumericInput className={inputClass+" pc-financial-input"} min="0" max="9223372036854775807" step="1" placeholder="ارث‌بری نرخ پایه" value={privacy?"":draft.price_per_day} onChange={e=>update({draft:{...draft,price_per_day:e.target.value}})} disabled={blocked||privacy}/></Field>
       </div>
-      <p className="pc-quiet">نرخ مؤثر فعلی: <Money value={relation.effective_price_per_gb}/> / گیگ · <Money value={relation.effective_price_per_day}/> / روز</p>
+      <p className="pc-quiet">نرخ مؤثر فعلی: <Money value={effectiveGb}/> / گیگ · <Money value={effectiveDay}/> / روز</p>
     </>}
     {error && <Banner>{error}</Banner>}{notice&&<Banner tone="ok">{notice}</Banner>}
-    {review.review && <EditConflictReview key={review.review.latest?.version ?? "loading"} review={review.review} retry={review.retry}
-      compare={latest => editDifferences(baselineDraft,draft,relationDraft(latest),fields)} apply={applyLatest}/>}
+    {review && <EditConflictReview key={review.latest?.version ?? "loading"} review={review} retry={()=>void loadReview(review.message)}
+      savedChoices={reviewChoices} onChoicesChange={reviewChoices=>update({reviewChoices})}
+      compare={latest => editDifferences(baselineDraft,draft,relationDraft(latest),relationFields)} apply={applyLatest}/>}
     <Button className="w-full sm:w-auto sm:justify-self-end" type="submit" disabled={blocked||!dirty||(mode!=="access"&&privacy)}>{pending?"در حال ذخیره…":"ذخیرهٔ تنظیمات"}</Button>
   </form>;
 }

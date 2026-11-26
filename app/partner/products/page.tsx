@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { faDigits, formatDays, formatGb, formatInt } from "@/lib/format";
-import { type ManagedProduct, type Preset, productStatus } from "@/lib/management";
+import { type ManagedProduct, presetIssue, productStatus } from "@/lib/management";
 import { Facts, PageHead, ActionLink } from "@/components/Design";
 import { Badge, Banner, Button, Field, inputClass } from "@/components/ui";
 import { ManagementLoading, Money, ProductBadge } from "@/components/Management";
@@ -12,14 +12,6 @@ import { FinancialValue } from "@/components/Preferences";
 function range(min:string|number|null,max:string|number|null,unit:"گیگ"|"روز"){
   const render=(value:string|number)=>unit==="گیگ"?faDigits(value):formatInt(value);
   return `${min==null?"بدون حداقل اضافه":render(min)} تا ${max==null?"سقف فنی":render(max)} ${unit}`;
-}
-function presetIssue(p:ManagedProduct,preset:Preset):string|null{
-  const gb=Number(preset.traffic_cap_gb),days=preset.days;
-  if(p.min_order_gb!=null&&gb<Number(p.min_order_gb))return "حجم الگو از حداقل سفارش کمتر است.";
-  if(p.max_order_gb!=null&&gb>Number(p.max_order_gb))return "حجم الگو از حداکثر سفارش بیشتر است.";
-  if(p.min_order_days!=null&&days<p.min_order_days)return "مدت الگو از حداقل سفارش کمتر است.";
-  if(p.max_order_days!=null&&days>p.max_order_days)return "مدت الگو از حداکثر سفارش بیشتر است.";
-  return null;
 }
 function ProductCard({product:p}:{product:ManagedProduct}){
   const presets=(p.presets||[]).filter(item=>item.active).sort((a,b)=>a.sort_order-b.sort_order||a.id-b.id);

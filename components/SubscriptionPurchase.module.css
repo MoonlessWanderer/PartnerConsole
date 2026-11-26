@@ -99,8 +99,11 @@
   font-size: 12px;
 }
 
-.dateActions { display: flex; flex-wrap: wrap; gap: 7px; }
-.dateToggle, .terms button {
+.dateToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   min-height: 44px;
   padding-inline: 9px;
   border: 1px solid var(--pc-control-border);
@@ -111,10 +114,7 @@
   cursor: pointer;
 }
 
-.dateToggle { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
-.terms { display: flex; flex-wrap: wrap; gap: 5px; }
-.terms button:hover, .terms button[aria-pressed="true"], .dateToggle:hover { background: var(--tint); }
-.terms button[aria-pressed="true"] { border-color: var(--accent); }
+.dateToggle:hover { background: var(--tint); }
 
 .note { margin-block-start: 12px; border-block-start: 1px solid var(--line); }
 .note summary {

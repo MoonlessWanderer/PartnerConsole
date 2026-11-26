@@ -129,7 +129,8 @@ def replay_on_mysql(new_schema, engines, monkeypatch):
     """Point the SQLite engines created by the replayed suites at fresh MySQL schemas."""
     mapped = {}
 
-    def mysql_for(sqlite_url):
+    def mysql_for(sqlite_url, *, sqlite_write=False):
+        # MySQL takes row locks independently of the SQLite writer option.
         if sqlite_url not in mapped:
             mapped[sqlite_url] = engines(new_schema())
         return mapped[sqlite_url]

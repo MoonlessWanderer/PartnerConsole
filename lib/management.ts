@@ -18,6 +18,16 @@ export type Preset = {
   id: number; title: string; traffic_cap_gb: string; days: number;
   sort_order: number; active: boolean; version: number;
 };
+
+export function presetIssue(product: Product, preset: Preset): string | null {
+  const gb = Number(preset.traffic_cap_gb);
+  if (product.min_order_gb != null && gb < Number(product.min_order_gb)) return "حجم الگو از حداقل سفارش کمتر است.";
+  if (product.max_order_gb != null && gb > Number(product.max_order_gb)) return "حجم الگو از حداکثر سفارش بیشتر است.";
+  if (product.min_order_days != null && preset.days < product.min_order_days) return "مدت الگو از حداقل سفارش کمتر است.";
+  if (product.max_order_days != null && preset.days > product.max_order_days) return "مدت الگو از حداکثر سفارش بیشتر است.";
+  return null;
+}
+
 export type ManagedProduct = Product & Permissions & {
   version: number;
   description: string | null;

@@ -7,7 +7,7 @@ import { DraftLeaveWarning } from "@/components/DraftLeaveWarning";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
-import { JalaliDateField } from "@/components/JalaliDateField";
+import { JalaliDateField, useCalendarDisclosure } from "@/components/JalaliDateField";
 import { Facts, PageHead } from "@/components/Design";
 import { Icon, IconTile, type IconName } from "@/components/Icons";
 import { FluidTabs, usePreferences } from "@/components/Preferences";
@@ -15,8 +15,8 @@ import { QuoteBox } from "@/components/QuoteBox";
 import { UsageMeter, nonnegativeGb } from "@/components/UsageMeter";
 import { Badge, Banner, Button, Field, Skeleton, NumericInput, numericInputError, inputClass } from "@/components/ui";
 import { api, ApiError, sessionToken } from "@/lib/api";
-import { STATUS_LABEL, faDigits, formatDate, formatDays, formatGb, formatToman } from "@/lib/format";
-import { addJalaliDays, todayJalali } from "@/lib/jalali";
+import { STATUS_LABEL, formatDate, formatDays, formatGb, formatToman } from "@/lib/format";
+import { todayJalali } from "@/lib/jalali";
 import { Product, Quote, SubscriptionRow } from "@/lib/types";
 import styles from "./subscription-details.module.css";
 
@@ -62,7 +62,7 @@ export default function SubscriptionDetailPage() {
   const [pending, setPending] = useState(false);
   const [tab, setTab] = useState<"overview"|"usage"|"manage">("overview");
   const [noteOpen, setNoteOpen] = useState(false);
-  const [calendarOpen, setCalendarOpen] = useState(false);
+  const { open: calendarOpen, calendarId, triggerProps, close: closeCalendar } = useCalendarDisclosure<"end">();
   const inFlight = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
 
@@ -217,7 +217,7 @@ export default function SubscriptionDetailPage() {
   </div>;
 
   function selectMode(next:Exclude<Mode,null>) {
-    setMode(next);setFollowUp("");setEnd("");setGb(row!.traffic_cap_gb);setQuote(null);setError("");setInfo("");setCalendarOpen(false);
+    setMode(next);setFollowUp("");setEnd("");setGb(row!.traffic_cap_gb);setQuote(null);setError("");setInfo("");closeCalendar(false);
   }
 
   function confirmAction() {
@@ -258,13 +258,14 @@ export default function SubscriptionDetailPage() {
           <Field label="سقف جدید (گیگ)"><NumericInput className={inputClass} min={1} max={1_000_000} step="0.000001" value={gb} disabled={pending||!!followUp||(mode==="increase"?policy?.allow_increase_gb===false:policy?.allow_decrease_gb===false)}
             onChange={e=>{setQuote(null);setGb(e.target.value);}}/></Field>
           <Field label="تاریخ پایان جدید">
-            <Button tone="ghost" disabled={pending||!!followUp||(mode==="increase"?policy?.allow_increase_days===false:policy?.allow_decrease_days===false)} onClick={()=>setCalendarOpen(!calendarOpen)}><Icon name="calendar"/>
+            <button type="button" className="pc-button pc-button-outline" disabled={pending||!!followUp||(mode==="increase"?policy?.allow_increase_days===false:policy?.allow_decrease_days===false)} {...triggerProps("end")}><Icon name="calendar"/>
               {end?<bdi dir="ltr">{formatDate(end)}</bdi>:"انتخاب تاریخ"}
-            </Button>
-            {mode==="increase"&&policy?.allow_increase_days!==false&&<div className="flex flex-wrap gap-2 mt-2">{[31,62,93].map(days=><Button key={days} disabled={pending||!!followUp} tone="soft"
-              onClick={()=>{setQuote(null);setEnd(addJalaliDays(baseDate,days));}}>+{faDigits(days)} روز</Button>)}</div>}
-            {calendarOpen&&<JalaliDateField value={end} onChange={value=>{if(!pending&&!followUp){setQuote(null);setEnd(value);setCalendarOpen(false);}}}
-              minExclusive={mode==="decrease"?todayJalali():baseDate} maxExclusive={mode==="decrease"?row.expired_jalali:undefined}/>}
+            </button>
+            <div id={calendarId} hidden={!calendarOpen}>
+              {calendarOpen&&<JalaliDateField value={end} onEscape={closeCalendar}
+                onChange={value=>{if(!pending&&!followUp){setQuote(null);setEnd(value);closeCalendar();}}}
+                minExclusive={mode==="decrease"?todayJalali():baseDate} maxExclusive={mode==="decrease"?row.expired_jalali:undefined}/>}
+            </div>
           </Field>
         </section>
         <section className="pc-card pc-form-card">

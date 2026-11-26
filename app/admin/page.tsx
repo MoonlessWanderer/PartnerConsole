@@ -13,7 +13,7 @@ import type { Report } from "@/components/ReportsPage";
 
 export default function AdminHome(){
   const {summary,error}=useHomeSummary("admin");const [range,setRange]=useState(recentPeriod);const [report,setReport]=useState<Report|null>(null);const [reportError,setReportError]=useState("");
-  useEffect(()=>{let active=true;setReport(null);setReportError("");const q=new URLSearchParams({...range,limit:"1"});api<Report>(`/admin/reports?${q}`).then(v=>active&&setReport(v)).catch(e=>active&&setReportError(e.message));return()=>{active=false;};},[range.start,range.end]);
+  useEffect(()=>{let active=true;setReport(null);setReportError("");const q=new URLSearchParams({...range,limit:"1",partner_limit:"1",product_limit:"1"});api<Report>(`/admin/reports?${q}`).then(v=>active&&setReport(v)).catch(e=>active&&setReportError(e.message));return()=>{active=false;};},[range.start,range.end]);
   return <div className="space-y-4"><PageHead title="داشبورد مدیریت" description="نمای کلی کسب‌وکار و مسیرهای اقدام"/>
     <div className="pc-card space-y-3"><DateRangeControl value={range} onChange={setRange}/></div>
     {reportError?<Banner>{reportError}</Banner>:report?<section className="pc-wallet"><p className="pc-wallet-label">برداشت قطعی تومان بابت سفارش‌های دوره</p><strong><Money value={report.metrics.toman} format={formatToman}/></strong><p className="pc-wallet-caption">{formatDate(report.period.start)} تا {formatDate(report.period.end)} · تاریخ ثبت سفارش قطعی</p>{report.metrics.missing_details>0&&<p>جمع فقط بر اساس اطلاعات تاریخی موجود</p>}<div className="mt-4"><ActionLink href="/admin/reports" secondary>گزارش کامل</ActionLink></div></section>:<Skeleton label="در حال بارگیری خلاصهٔ مالی…"/>}

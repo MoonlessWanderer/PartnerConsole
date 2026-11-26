@@ -19,7 +19,7 @@ from app.services.product_policy import ensure_operation, resolve_policy, valida
 
 @pytest.fixture()
 def db(tmp_path):
-    engine = make_engine(f"sqlite:///{tmp_path / 'policy.db'}")
+    engine = make_engine(f"sqlite:///{tmp_path / 'policy.db'}", sqlite_write=True)
     Base.metadata.create_all(engine)
     with Session(engine, autoflush=False, expire_on_commit=False) as session:
         panel = Panel(name="fixture", base_url="https://fixture.test", secure_path="fixture", admin_email="x@fixture.test", admin_password_enc="fixture")
