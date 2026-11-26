@@ -235,7 +235,8 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
       } catch(err){
         if(disposed||revision.current!==started)return;
         setReadError(err instanceof Error?err.message:"وضعیت عملیات دریافت نشد.");
-        again=true;delay=Math.min(delay*2,30000);
+        again=!(err instanceof ApiError&&[401,403,404,409].includes(err.status));
+        delay=Math.min(delay*2,30000);
       } finally {
         reading=false;
         if(again&&!disposed&&!document.hidden)timer=setTimeout(check,delay);
@@ -295,7 +296,7 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
           {job.issues.map(issue=><li key={issue.subscription_id}>اشتراک {formatInt(issue.subscription_id)} · {issue.reason||(issue.state==="attention"?"نیازمند بررسی":"در انتظار تلاش مجدد")}</li>)}
         </ul>
       </details>}
-      {job.can_retry&&job.direction&&<Button tone="ghost" disabled={disabled||saving||uncertain} onClick={()=>{if(job.direction)void submit(job.direction,job.id);}}>ادامهٔ همین عملیات</Button>}
+      {job.can_retry&&job.direction&&<Button tone="ghost" disabled={disabled||saving||uncertain||Boolean(readError)} onClick={()=>{if(job.direction)void submit(job.direction,job.id);}}>ادامهٔ همین عملیات</Button>}
     </div>}
     {active&&accepted===job.id&&<p className="pc-quiet">عملیات پذیرفته شد و در پس‌زمینه ادامه دارد.</p>}
     {!status&&!readError&&<p className="pc-quiet">در حال دریافت وضعیت عملیات…</p>}
@@ -305,7 +306,7 @@ function PartnerBanControl({base,operationId,disabled,token,onAccountState}:{
     {confirmed&&<Modal title={banAction[confirmed]} error={writeError} onClose={()=>{if(!saving)setConfirmed(null);}}>
       <Banner tone="warn">{banWarning[confirmed]}</Banner>
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button tone={confirmed==="ban"?"danger":"primary"} disabled={disabled||saving||Boolean(active)||direction!==confirmed} onClick={()=>void submit(confirmed)}>{saving?"در حال ثبت…":"تأیید"}</Button>
+        <Button tone={confirmed==="ban"?"danger":"primary"} disabled={disabled||saving||Boolean(active)||Boolean(readError)||direction!==confirmed} onClick={()=>void submit(confirmed)}>{saving?"در حال ثبت…":"تأیید"}</Button>
         <Button tone="ghost" disabled={saving} onClick={()=>setConfirmed(null)}>انصراف</Button>
       </div>
     </Modal>}

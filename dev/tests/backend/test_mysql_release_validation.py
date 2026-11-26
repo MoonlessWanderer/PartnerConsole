@@ -1334,3 +1334,16 @@ def test_mysql_refund_lease_takeover_keeps_staged_credit_invisible_and_posts_onc
         assert reconcile_pending(db, lambda _panel: gateway(sim)) == 0
         assert (db.get(Subscription, sub_id) is None) == (kind == "delete")
     _assert_after_panel(sessions, sim, kind, v2_id, op_id, start, before, pid, product_id)
+
+
+def test_mysql_legacy_blocking_preserves_checkpoints_across_upgrade(new_schema, engines, monkeypatch):
+    from test_partner_ban_jobs import exercise_legacy_checkpoint, legacy_fixture
+
+    url = new_schema(revision="0009_account_notices")
+    engine = engines(url)
+    fixture = legacy_fixture(engine)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(settings, "database_url", url)
+        command.upgrade(migration_config(), "head")
+        command.upgrade(migration_config(), "head")
+    exercise_legacy_checkpoint(fixture, monkeypatch)

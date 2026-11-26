@@ -177,7 +177,7 @@ def _source_for_legacy(db, op, banned):
     ).order_by(PartnerBanJob.operation_id.desc()).limit(1))
 
 
-def _legacy_row(db, job, payload):
+def _legacy_row(db, job, op, payload):
     if (not isinstance(payload, dict) or type(payload.get("sub_id")) is not int
             or type(payload.get("done")) is not bool):
         raise TargetIssue(batches.LEGACY_ERROR)
@@ -202,6 +202,11 @@ def _legacy_row(db, job, payload):
     elif payload["done"]:
         flags_agree = sub.banned == job.banned and sub.blocked_by_partner_ban == job.banned
         row.state, row.last_error = ("unchanged", None) if flags_agree else ("attention", batches.LEGACY_ERROR)
+    elif sub.product.panel.updated_at > op.created_at:
+        # The old journal saved a panel ID, without its origin. A subsequent
+        # configuration change makes the unfinished destination uncertain.
+        row.state, row.last_error = "attention", MISMATCH
+        row.destination = ""
     return row
 
 
@@ -340,7 +345,7 @@ class PartnerBanWorker:
         end = min(job.cursor + CHUNK, job.boundary)
         for payload in data["targets"][job.cursor:end]:
             try:
-                target = _legacy_row(db, job, payload)
+                target = _legacy_row(db, job, op, payload)
             except TargetIssue:
                 op.status, op.last_error = "attention", batches.LEGACY_ERROR
                 job.state, job.last_error = "attention", batches.LEGACY_ERROR
