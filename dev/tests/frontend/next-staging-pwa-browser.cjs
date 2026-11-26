@@ -116,9 +116,19 @@ async function checkout() {
       return response.json();
     };
     const before = await request('me');
+    await context.setOffline(true);
     await confirm.click();
     const retry = page.getByRole('button', { name: 'پیگیری همان عملیات', exact: true });
     await retry.waitFor();
+    assert.equal(commits, 0);
+    assert.equal((await request('me')).balance_toman, before.balance_toman);
+    await context.setOffline(false);
+    await page.waitForFunction(() => navigator.onLine);
+    assert.equal(commits, 0);
+    console.log('PASS W02: قطع شبکه قبل از ثبت با پیش‌فاکتور معتبر، صفر POST و ماندهٔ ثابت پس از اتصال');
+    await retry.click();
+    await page.getByRole('region', { name: 'پیش‌فاکتور', exact: true })
+      .getByText(/نتیجه درخواست مشخص نیست/).waitFor();
     assert.equal(commits, 1);
     assert.equal(navigationCount, 0);
     const afterDelivery = await request('me');
