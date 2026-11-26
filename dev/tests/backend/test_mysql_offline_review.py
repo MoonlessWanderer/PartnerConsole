@@ -44,7 +44,12 @@ def test_migration_engine_is_disposed_even_on_failure(monkeypatch, failure):
         begin_transaction=transaction,
         run_migrations=lambda: checkpoint('migrate'),
     )
-    monkeypatch.setattr(database, 'make_engine', lambda url: engine)
+    def migration_engine(url, *, sqlite_write):
+        # Alembic obtains SQLite's write reservation before a migration reads.
+        assert sqlite_write is True
+        return engine
+
+    monkeypatch.setattr(database, 'make_engine', migration_engine)
     monkeypatch.setattr(alembic, 'context', context)
     path = BACKEND / 'alembic' / 'env.py'
     if failure:
