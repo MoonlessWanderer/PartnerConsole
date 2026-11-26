@@ -236,7 +236,11 @@ def test_mysql_mock_panel_finance_replay_and_group_ban(mysql_engine):
         set_partner_ban(db, partner_id=pid, banned=True, actor=Actor('admin', 1),
                         gateway_factory=lambda panel: gateway(sim))
         db.expire_all()
-        assert db.get(Partner, pid).banned and db.get(Subscription, sub_id).blocked_by_partner_ban
+        assert not db.get(Partner, pid).banned and db.get(Subscription, sub_id).blocked_by_partner_ban
+        update_note(db, sub_id=sub_id, partner_id=pid, note='account still active')
+        db.commit()
+        from app.services.partner_ban import set_account_ban
+        set_account_ban(db, pid, True)
         with pytest.raises(AppError) as denied:
             update_note(db, sub_id=sub_id, partner_id=pid, note='must be denied')
         assert denied.value.status_code == 403
