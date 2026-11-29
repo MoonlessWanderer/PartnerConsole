@@ -235,6 +235,13 @@ def production_settings(monkeypatch):
     return apply
 
 
+RETIRED_PRESENCE_TABLES = {"presence_cache", "presence_observations"}
+
+
+def _include_active_schema_object(name, type_, _parent_names):
+    return type_ != "table" or name not in RETIRED_PRESENCE_TABLES
+
+
 def _schema_report(engine, schema):
     with engine.connect() as conn:
         tables = set(inspect(conn).get_table_names())
@@ -244,7 +251,11 @@ def _schema_report(engine, schema):
             "SELECT DISTINCT table_collation FROM information_schema.tables WHERE table_schema = :s"),
             {"s": schema}).scalars())
         revision = conn.scalar(text("SELECT version_num FROM alembic_version")) if "alembic_version" in tables else None
-        diffs = compare_metadata(MigrationContext.configure(conn, opts={"compare_type": True}), Base.metadata)
+        context = MigrationContext.configure(conn, opts={
+            "compare_type": True,
+            "include_name": _include_active_schema_object,
+        })
+        diffs = compare_metadata(context, Base.metadata)
     return tables, engines_used, collations, revision, diffs
 
 
@@ -272,7 +283,7 @@ def test_mysql_bootstrap_on_empty_schema_rerun_and_admin_password_kept(new_schem
     assert code == 0, output
     engine = engines(url)
     tables, engines_used, collations, revision, diffs = _schema_report(engine, schema)
-    assert tables == set(Base.metadata.tables) | {"alembic_version"}
+    assert tables == set(Base.metadata.tables) | {"alembic_version"} | RETIRED_PRESENCE_TABLES
     assert engines_used == {"InnoDB"} and collations == {"utf8mb4_0900_bin"}
     assert revision == HEAD
     assert _unexplained_drift(diffs) == [], diffs
