@@ -25,7 +25,7 @@ cleanup() {
   local result=$? log_file
   if [[ "$result" != 0 ]]; then
     ss -H -lntp '( sport = :8741 or sport = :3741 )' >&2 || true
-    for log_file in "$PP_ROOT/logs/api.log" "$PP_ROOT/logs/web.log"; do
+    for log_file in "$PP_ROOT/logs/api.log" "$PP_ROOT/logs/web.log" "$PP_ROOT/logs/partner-ban.log"; do
       if [[ -f "$log_file" ]]; then tail -n 12 "$log_file" >&2; fi
     done
     for identity in "$PP_ROOT/runtime/pids/"*.pid; do
@@ -115,6 +115,7 @@ cat > "$PP_ROOT/node_modules/.bin/next" <<'EOF'
 exec python3 "$PWD/listener.py" web
 EOF
 chmod 755 "$PP_ROOT/listener.py" "$PP_ROOT/backend/.venv/bin/python" "$PP_ROOT/node_modules/.bin/next"
+chmod 644 "$PP_ROOT/worker-fixture.py"
 export PYTHONDONTWRITEBYTECODE=1
 # shellcheck disable=SC1091
 source "$PP_ROOT/scripts/common.sh"
@@ -213,13 +214,14 @@ if stop_app; then fail 'unsafe Stop was allowed'; fi
 kill -0 "$legitimate" || fail 'valid process signalled during unsafe Stop'
 cp -p "$work/identity" "$api_identity"
 stop_app
+# The installer defined the real Backup function when sourced. The Update fixture replaces it later.
+# shellcheck disable=SC2218
 backup_app
 [[ "$(cat "$work/events")" == backup ]] || fail 'stopped Backup did not reach its entry point'
 echo 'ok Backup guards for running, unknown and stopped'
 
 ( cd "$PP_ROOT"; export CORS_ORIGINS=https://other.example.test; exec setsid python3 "$PP_ROOT/listener.py" api ) &
 foreign=$!
-# shellcheck disable=SC2218
 curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8741/api/health >/dev/null
 expect_state 2 'unrecorded foreign listener'
 printf 'pid=%s\nstarttime=%s\nuid=%s\npgid=%s\n' "$foreign" "$(pp_stat_field "$foreign" 20)" "$(id -u)" "$foreign" > "$api_identity"

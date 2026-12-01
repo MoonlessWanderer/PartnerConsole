@@ -82,7 +82,15 @@ purchase_count() {
 root_sql "UPDATE partnerconsole.subscriptions SET note = 'Training checklist: CREATE DATABASE is a SQL term.'
   WHERE username = 'fixture_after_update'"
 db_state > "$work/state-backup"
-grep -Fxq '0009_account_notices' "$work/state-backup" || fail 'unexpected migration version before backup'
+expected_revision="$(cd "$app/backend" && .venv/bin/python - <<'PY'
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+print(ScriptDirectory.from_config(Config("alembic.ini")).get_current_head())
+PY
+)"
+[[ -n "$expected_revision" && "$(root_sql 'SELECT version_num FROM partnerconsole.alembic_version')" == "$expected_revision" ]] \
+  || fail 'database revision does not match the installed migration head before backup'
 /usr/local/bin/partnerconsole backup > "$work/backup.log" 2>&1 || fail "official Backup: $(tail -n 5 "$work/backup.log")"
 mapfile -t dumps < <(find "$app/backups" -maxdepth 1 -name 'partnerconsole-*.sql' -printf '%f\n' | sort)
 [[ "${#dumps[@]}" == 1 ]] || fail 'Backup did not write exactly one dump'

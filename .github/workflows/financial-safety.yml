@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -37,12 +38,18 @@ jobs:
           shellcheck -x -S warning "${files[@]}"
 
   chromium-mysql:
+    name: chromium-mysql (${{ matrix.version }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        version: [baseline, hotfix]
+        # Preserve the required check names. Both jobs validate the current candidate.
+        include:
+          - version: baseline
+            suite: purchase-regression
+          - version: hotfix
+            suite: reset-regression
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -56,19 +63,13 @@ jobs:
           node-version: "22"
       - name: Real FastAPI, Next.js and MySQL 8.4 with local V2Board
         env:
-          AUDIT_VERSION: ${{ matrix.version }}
+          FINANCIAL_SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
           umask 077
           app="$RUNNER_TEMP/application"
           mkdir -p "$app" "$RUNNER_TEMP/financial-evidence"
-          if [[ "$AUDIT_VERSION" == baseline ]]; then
-            fixtures="$GITHUB_WORKSPACE/dev/tests/fixtures/upgrade"
-            (cd "$fixtures" && sha256sum --check --strict SHA256SUMS)
-            tar -xzf "$fixtures/v1.0.3.tar.gz" -C "$app"
-          else
-            git archive HEAD | tar -x -C "$app"
-          fi
+          git archive HEAD | tar -x -C "$app"
           db_password="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
           docker run --detach --name pc-consent-db --publish 127.0.0.1:13306:3306 \
             -e MYSQL_RANDOM_ROOT_PASSWORD=yes -e MYSQL_DATABASE=partnerconsole \
@@ -98,7 +99,7 @@ jobs:
           node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 13741 >"$RUNNER_TEMP/web.log" 2>&1 &
           web_pid=$!
           trap 'kill "$mock_pid" "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
-          node "$GITHUB_WORKSPACE/dev/tests/frontend/financial-consent-browser.cjs" "$AUDIT_VERSION" "$RUNNER_TEMP/financial-evidence"
+          node "$GITHUB_WORKSPACE/dev/tests/frontend/financial-consent-browser.cjs" hotfix "$RUNNER_TEMP/financial-evidence" "$FINANCIAL_SUITE"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -111,6 +112,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:

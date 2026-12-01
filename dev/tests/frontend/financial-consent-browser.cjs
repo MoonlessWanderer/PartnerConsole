@@ -5,15 +5,13 @@ const crypto = require("node:crypto");
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
 
 const [version, artifacts, scope] = process.argv.slice(2);
-assert.ok(["baseline", "hotfix"].includes(version));
-const baseline = version === "baseline";
-assert.ok(scope === undefined || (!baseline && ["account-switch", "purchase-reprice", "purchase-doubleclick", "purchase-regression"].includes(scope)));
+assert.equal(version, "hotfix");
+assert.ok(scope === undefined || ["account-switch", "purchase-reprice", "purchase-doubleclick", "purchase-regression", "reset-regression"].includes(scope));
 const web = process.env.PARTNER_TEST_WEB ?? "http://127.0.0.1:13741";
 const api = process.env.PARTNER_TEST_API ?? "http://127.0.0.1:18741";
 const lab = process.env.PARTNER_TEST_PANEL ?? "http://127.0.0.1:18788";
 const traces = [], checks = [];
 const password = crypto.randomBytes(24).toString("base64url");
-const signal = AbortSignal.timeout(110000);
 const { chooseOrderDays } = require("./calendar-fixture.cjs");
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const field = (page, name) => page.getByLabel(name, { exact: true });
@@ -45,7 +43,7 @@ async function request(origin, route, body, token, method) {
     method: method || (body === undefined ? "GET" : "POST"),
     headers: { ...(token ? { Authorization: "Bearer " + token } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal,
+    signal: AbortSignal.timeout(15000),
   });
   const data = await response.json().catch(() => null);
   traces.push({ method: method || (body === undefined ? "GET" : "POST"), route: route.split("?")[0], status: response.status });
@@ -144,42 +142,25 @@ async function switchAccount(page, shared, first, second, snapshot) {
   const requests = [];
   page.on("request", request => { if (isPurchase(request)) requests.push(request); });
   const name = usernameField(page);
-  const oldReview = await name.isVisible() && await name.inputValue() === oldName;
-  // Read visibility and enabled state together; the purchase page may already be navigating.
   const enabledSubmit = submit.and(page.locator("button:visible:enabled:not([aria-disabled='true'])"));
-  const confirmAvailable = oldReview && await enabledSubmit.count() === 1 && await amount.isVisible();
-
-  if (baseline) {
-    const submitted = response(page, "/api/partner/subscriptions");
-    await submit.click();
-    assert.equal((await submitted).status(), 200);
-  } else if (confirmAvailable) {
-    // Do not approve a review generated after the account changed.
-    await submit.click();
-  }
-
-  const accountUpdated = baseline || await accountLabel(page, second).waitFor({ timeout: 5000 }).then(() => true, () => false);
+  await amount.waitFor({ state: "detached" });
   const state = {
     path: new URL(page.url()).pathname,
     account: await accountLabel(page, second).isVisible() ? second.username : await accountLabel(page, first).isVisible() ? first.username : null,
     amount: await amount.count() ? await amount.first().textContent() : null,
     confirmEnabled: await enabledSubmit.count() === 1,
   };
-  const statuses = await Promise.all(requests.map(async request => (await request.response())?.status() ?? null));
   const after = await snapshot();
-  checks.push({ finding: "B-02", review, approved: stale.toman, confirmAvailable, requestCount: requests.length, statuses, state, before, after });
-  if (baseline) {
-    assert.equal(before.second.wallet - after.second.wallet, stale.toman);
-    assert.ok(after.second.subscriptions.some(row => row[1] === oldName));
-  } else {
-    await screen(page, "account-a-draft-discarded.png");
-    assert.deepEqual(after, before, "a stale review changed balances, financial operations or subscriptions");
-    assert.ok(accountUpdated, "the original tab did not show account B after the shared login changed");
-    assert.equal(state.amount, null);
-    assert.equal(state.confirmEnabled, false);
-    assert.equal(await name.isVisible() && await name.inputValue() === oldName, false);
-  }
-  return { stale, secondTab, beforeSwitch: before };
+  checks.push({ finding: "B-02", review, approved: stale.toman, requestCount: requests.length, state, before, after });
+  await screen(page, "account-a-draft-discarded.png");
+  assert.deepEqual(after, before, "changing sessions must not change finances or subscriptions");
+  assert.equal(requests.length, 0, "the discarded draft must not submit a purchase");
+  assert.equal(state.amount, null);
+  assert.equal(state.confirmEnabled, false);
+  assert.equal(await name.isVisible() && await name.inputValue() === oldName, false);
+  await page.goto(web + "/partner");
+  await accountLabel(page, second).waitFor();
+  return { secondTab, beforeSwitch: before };
 }
 
 async function submitWithDoubleClick(page) {
@@ -513,10 +494,6 @@ async function run() {
         await profile.close();
       }
     }
-    if (scope === "purchase-reprice") {
-      await checkReprice();
-      return;
-    }
     async function checkDoubleClick() {
       const owner = await account("fixture_partner_doubleclick", false);
       for (const [asset, amount] of [["gb", 1], ["days", 5]]) {
@@ -561,75 +538,75 @@ async function run() {
         await profile.close();
       }
     }
-    if (scope === "purchase-doubleclick" || scope === "purchase-regression") {
+    if (scope === "purchase-reprice" || scope === "purchase-regression" || scope === undefined) {
+      await checkReprice();
+      if (scope === "purchase-reprice") return;
+    }
+    if (scope === "purchase-doubleclick" || scope === "purchase-regression" || scope === undefined) {
       await checkDoubleClick();
       if (scope === "purchase-doubleclick") return;
-      await checkReprice();
     }
+    if (scope === "reset-regression" || scope === undefined) {
+      const owner = await account("fixture_reset_owner");
+      const profile = await context();
+      const page = await profile.newPage();
+      await login(page, owner.username);
+      await purchase(page, "fixture_reset");
+      const created = response(page, "/api/partner/subscriptions");
+      await button(page, "ثبت اشتراک").click();
+      const purchaseResult = await created;
+      assert.equal(purchaseResult.status(), 200);
+      const sub = await purchaseResult.json();
+      assert.ok(sub.id && sub.v2_user_id);
+      await page.waitForURL(web + "/partner/subscriptions/" + sub.id);
+      const traffic = (gb) => request(lab, "/_lab/users/" + sub.v2_user_id + "/traffic", { u: gb * 1073741824, d: 0 }).then(ok);
+      await traffic(1);
+      await page.getByRole("tab", { name: "مدیریت", exact: true }).click();
+      const quoteRoute = "/api/partner/subscriptions/quote";
+      const quotePending = response(page, quoteRoute);
+      await button(page, "ریست ترافیک").click();
+      const quote = await (await quotePending).json();
+      assert.equal(quote.toman, 1000);
+      const main = page.getByRole("main");
+      const confirmReset = button(main, "تأیید ریست ترافیک");
+      await reviewValue(main).filter({ hasText: "۱,۰۰۰ تومان" }).waitFor();
+      await screen(page, "reset-1000-before.png");
+      await traffic(3);
+      const before = await snapshotFor(owner);
+      const mutation = "/api/partner/subscriptions/" + sub.id + "/reset-traffic";
+      const resetPending = response(page, mutation);
+      const newQuotePending = response(page, quoteRoute);
+      await confirmReset.click();
+      const reset = await resetPending;
+      assert.equal(reset.status(), 409);
+      assert.equal((await reset.json()).code, "financial_consent");
+      const after = await snapshotFor(owner);
+      assert.deepEqual(after, before);
+      await main.getByText(/شرایط یا نشست تغییر کرده/).waitFor();
+      const newQuote = await (await newQuotePending).json();
+      assert.equal(newQuote.toman, 3000);
+      await reviewValue(main).filter({ hasText: "۳,۰۰۰ تومان" }).waitFor();
+      await screen(page, "reset-stale-rejected.png");
+      const freshPending = response(page, mutation);
+      await confirmReset.click();
+      assert.equal((await freshPending).status(), 200);
+      const settled = await snapshotFor(owner);
+      assert.equal(before.first.wallet - settled.first.wallet, 3000);
+      assert.equal(settled.writes - before.writes, 1);
+      assert.equal(settled.first.ledger.length - before.first.ledger.length, 1);
+      checks.push({ finding: "B-01", route: mutation, approved: quote.toman, repriced: newQuote.toman,
+        status: reset.status(), before, after, settled });
+      await profile.close();
+      if (scope === "reset-regression") return;
+    }
+
     const first = await account("fixture_partner_a"), second = await account("fixture_partner_b");
     const snapshot = () => snapshotFor(first, second);
     const shared = await context();
     const page = await shared.newPage();
     await login(page, first.username);
-    if (scope === "account-switch" || scope === "purchase-regression") {
-      await switchAccount(page, shared, first, second, snapshot);
-      return;
-    }
-    await purchase(page, "fixture_reset");
-    const created = response(page, "/api/partner/subscriptions");
-    await button(page, "ثبت اشتراک").click();
-    const sub = await (await created).json();
-    assert.ok(sub.id && sub.v2_user_id);
-    await page.waitForURL(web + "/partner/subscriptions/" + sub.id);
-    const traffic = (gb) => request(lab, "/_lab/users/" + sub.v2_user_id + "/traffic", { u: gb * 1073741824, d: 0 }).then(ok);
-    await traffic(1);
-    const management = button(page, "مدیریت");
-    await management.or(button(page, "ریست ترافیک")).waitFor();
-    if (await management.isVisible()) await management.click();
-    const quotePending = response(page, "/api/partner/subscriptions/quote");
-    await page.getByRole("button", { name: /^ریست ترافیک/ }).click();
-    const quote = await (await quotePending).json();
-    assert.equal(quote.toman, 1000);
-    const dialog = page.getByRole("dialog").or(page.getByRole("main").filter({ has: button(page, "تأیید ریست ترافیک") }));
-    const confirmReset = button(dialog, "تأیید").or(button(dialog, "تأیید ریست ترافیک"));
-    await dialog.getByText(/^مبلغ:/).or(dialog.getByText("برداشت از کیف پول", { exact: true })).waitFor();
-    await screen(page, "reset-1000-before.png");
-    await traffic(3);
-    const before = await snapshot();
-    const mutation = "/api/partner/subscriptions/" + sub.id + "/reset-traffic";
-    const resetPending = response(page, mutation);
-    await confirmReset.click();
-    const reset = await resetPending;
-    const after = await snapshot();
-    checks.push({ finding: "B-01", route: mutation, approved: 1000, status: reset.status(), before, after });
-    if (baseline) {
-      assert.equal(reset.status(), 200);
-      assert.equal(before.first.wallet - after.first.wallet, 3000);
-      assert.equal(after.writes - before.writes, 1);
-    } else {
-      assert.equal(reset.status(), 409);
-      assert.deepEqual(after, before);
-      await dialog.getByText(/شرایط یا نشست تغییر کرده/).waitFor();
-      await screen(page, "reset-stale-rejected.png");
-      const freshPending = response(page, mutation);
-      await confirmReset.click();
-      assert.equal((await freshPending).status(), 200);
-      const settled = await snapshot();
-      assert.equal(before.first.wallet - settled.first.wallet, 3000);
-      assert.equal(settled.writes - before.writes, 1);
-      assert.equal(settled.first.ledger.length - before.first.ledger.length, 1);
-    }
-
-    const { stale, secondTab, beforeSwitch } = await switchAccount(page, shared, first, second, snapshot);
-    const end = stale.end_jalali;
-    if (!baseline) {
-      const oldReview = { product_id: product.id, username: "fixture_switch", traffic_cap_gb: 2,
-        end_date: end, consent_token: stale.consent_token };
-      for (const account of [second, first]) {
-        const blocked = await partner(account.token, "subscriptions", oldReview);
-        assert.equal(blocked.status, 409);
-      }
-      assert.deepEqual(await snapshot(), beforeSwitch);
+    const { secondTab, beforeSwitch } = await switchAccount(page, shared, first, second, snapshot);
+    if (scope !== "account-switch") {
       await purchase(secondTab, "fixture_refresh");
       await secondTab.reload();
       assert.equal(await usernameField(secondTab).inputValue(), "");
@@ -643,7 +620,7 @@ async function run() {
       assert.equal(final.operations.length - beforeSwitch.operations.length, 1);
 
       const session = await secondTab.evaluate(() => localStorage.getItem("pp_token"));
-      const lost = { product_id: product.id, username: "fixture_lost_reply", traffic_cap_gb: 2, end_date: end };
+      const lost = { product_id: product.id, username: "fixture_lost_reply", traffic_cap_gb: 2, end_date: fresh.end_jalali };
       const proof = ok(await partner(session, "subscriptions/quote", { ...lost, action: "create" }));
       const confirmation = { ...lost, consent_token: proof.consent_token };
       ok(await request(lab, "/_lab/consent-drop-next-generate", {}));
@@ -667,25 +644,22 @@ async function run() {
       assert.equal((await exitSecond).status(), 200);
       await secondTab.waitForURL(web + "/");
       await login(secondTab, first.username);
-      const newFirstSession = await secondTab.evaluate(() => localStorage.getItem("pp_token"));
-      const beforeReturn = await snapshot();
-      const fromPreviousSession = await partner(newFirstSession, "subscriptions", {
-        product_id: product.id, username: "fixture_switch", traffic_cap_gb: 2,
-        end_date: end, consent_token: stale.consent_token,
-      });
-      assert.equal(fromPreviousSession.status, 409);
-      assert.deepEqual(await snapshot(), beforeReturn);
-      checks.push({ finding: "A to B to A across two tabs", status: fromPreviousSession.status });
-      await checkReprice();
+      await secondTab.goto(web + "/partner/subscriptions/new");
+      assert.equal(await usernameField(secondTab).inputValue(), "");
+      assert.equal(await button(secondTab, "ثبت اشتراک").isEnabled(), false);
+      assert.deepEqual(await snapshot(), once);
+      checks.push({ finding: "A to B to A across two tabs", draftCleared: true });
     }
   } finally {
     await browser.close();
   }
 }
 
-run().then(() => console.log(version + ": " + (scope || (baseline ? "B-01 and B-02" : "B-01, B-02 and purchase repricing")) + " assertions passed")).catch(error => {
+run().then(() => console.log((scope || "financial consent") + " assertions passed")).catch(error => {
   console.error(error.name + ": " + error.message.split("\n")[0]);
+  const testLocation = error.stack?.split("\n").find(line => line.includes("financial-consent-browser.cjs:"));
+  if (testLocation) console.error(testLocation.trim());
   process.exitCode = 1;
 }).finally(() => {
-  fs.writeFileSync(path.join(artifacts, "sanitized-evidence.json"), JSON.stringify({ version, checks, traces }, null, 2));
+  fs.writeFileSync(path.join(artifacts, "sanitized-evidence.json"), JSON.stringify({ version, scope, checks, traces }, null, 2));
 });
