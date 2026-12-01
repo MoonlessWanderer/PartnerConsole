@@ -115,7 +115,7 @@ runuser -u ppv1 -- bash /srv/partnerconsole/start.sh
 runuser -u ppv1 -- bash /srv/partnerconsole/status.sh
 ```
 
-Enter and confirm a unique password of at least 12 characters at the hidden bootstrap prompts. Production workers do not run migrations on startup. The expected Alembic head is `0005_security_state`.
+Enter and confirm a unique password of at least 12 characters at the hidden bootstrap prompts. Production workers do not run migrations on startup. The expected Alembic head is `0009_account_notices`. An upgrade from the previous schema requires users to sign in again because tokens issued without a persisted session are not accepted; existing financial records and prior recovery journals must be retained. Back up and rehearse migration on an isolated database first.
 
 Verify the services from the server itself.
 
@@ -124,7 +124,7 @@ curl -fsS http://127.0.0.1:8741/api/health
 curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3741/
 ```
 
-Expect `{"ok": true}` from the API and HTTP `200` from the web application. These checks do not recheck the database connection after startup. Use `bash stop.sh`, `bash restart.sh`, and `bash status.sh` to manage the processes. Both installations would need ports `8741` and `3741`; stop the first installation before starting the second.
+Expect `{"ok": true}` from the API and HTTP `200` from the web application. For launcher-managed installs, `bash status.sh` also checks readiness of the partner blocking worker and exits nonzero when the install is unhealthy. Start waits for the worker to complete a successful database iteration. Use `bash stop.sh` and `bash restart.sh` to manage the processes. Both installations would need ports `8741` and `3741`; stop the first installation before starting the second.
 
 The `bash scripts/render-host-templates.sh` command generates files only. To start the application at boot, install and enable the generated systemd units. To expose it over HTTPS, configure Nginx with the actual hostname and certificate paths. Keep the application ports on loopback.
 

@@ -2,7 +2,7 @@
 from sqlalchemy.orm import sessionmaker
 
 from app.core.database import Base, make_engine
-from app.core.security import check_password, create_token, decode_token
+from app.core.security import check_password, create_account_session, decode_token, session_is_active
 from app.models import AdminUser, Partner
 from app.reset_admin_password import rename_admin, set_password, validate_admin_username
 import pytest
@@ -49,7 +49,7 @@ def test_invalid_username_is_rejected():
         validate_admin_username("1admin")
 
 
-def test_new_password_replaces_the_old_one_without_revoking_the_session(tmp_path, monkeypatch):
+def test_new_password_replaces_the_old_one_and_revokes_the_session(tmp_path, monkeypatch):
     from app.core.config import settings
     monkeypatch.setattr(settings, "secret_key", "synthetic-test-key-1234567890abcd")
     monkeypatch.setattr(settings, "admin_jwt_secret", "synthetic-admin-key-1234567890abcd")
@@ -61,9 +61,11 @@ def test_new_password_replaces_the_old_one_without_revoking_the_session(tmp_path
         db.add(admin)
         db.commit()
         set_password(db, "admin", "first-password-123")
-        token = create_token("admin", admin.id, admin.username)
+        token = create_account_session(db, "admin", admin.id, admin.username)
+        db.commit()
         set_password(db, "admin", "second-password-123")
         stored = db.get(AdminUser, admin.id).password_hash
+        assert not session_is_active(db, role="admin", user_id=admin.id, jti=decode_token(token, "admin")["jti"])
     assert check_password("first-password-123", stored) is False
     assert check_password("second-password-123", stored) is True
     assert decode_token(token, "admin")["sub"] == str(admin.id)

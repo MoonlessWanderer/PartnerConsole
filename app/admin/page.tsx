@@ -1,52 +1,24 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect,useState } from "react";
 import { api } from "@/lib/api";
-import { formatInt } from "@/lib/format";
-import { Banner } from "@/components/ui";
-import { NavRow, PageHead } from "@/components/Design";
-import { IconTile, type IconName } from "@/components/Icons";
+import { PageHead,ActionLink } from "@/components/Design";
+import { Skeleton, Banner } from "@/components/ui";
+import { Metric,SubscriptionsOverview,useHomeSummary } from "@/components/HomeSummary";
+import { RecentTransactions } from "@/components/LedgerTable";
+import { DateRangeControl,recentPeriod } from "@/components/ReportFilters";
+import { Money } from "@/components/FinancialActivity";
+import { formatDate,formatToman } from "@/lib/format";
+import type { Report } from "@/components/ReportsPage";
 
-const metrics: Array<{ key: string; label: string; icon: IconName }> = [
-  { key: "panels", label: "پنل‌ها", icon: "panels" },
-  { key: "products", label: "محصولات", icon: "product" },
-  { key: "partners", label: "همکاران", icon: "users" },
-  { key: "subscriptions", label: "اشتراک‌ها", icon: "layers" },
-  { key: "banned_partners", label: "همکار مسدود", icon: "ban" },
-];
-
-export default function AdminHome() {
-  const [data, setData] = useState<Record<string, number> | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    api<Record<string, number>>("/admin/dashboard").then(setData).catch(err => setError(err.message));
-  }, []);
-
-  return <>
-    <PageHead title="داشبورد مدیریت" description="نمای کلی سیستم و دسترسی به بخش‌های اصلی" />
-    {error && <div className="mb-4"><Banner>{error}</Banner></div>}
-    <div className="pc-admin-metrics" aria-busy={!data && !error}>
-      {metrics.map(({ key, label, icon }) => <div className="pc-card pc-metric" key={key}>
-        <IconTile name={icon} />
-        <div><p>{label}</p><strong className={key === "banned_partners" ? "pc-danger-text" : undefined}>{data?.[key] === undefined ? "—" : formatInt(data[key])}</strong></div>
-      </div>)}
-    </div>
-    <div className="pc-dashboard-groups">
-      <section className="pc-card">
-        <h2 className="pc-section-title">مدیریت منابع</h2>
-        <NavRow href="/admin/panels" icon="panels" title="پنل‌های V2Board" description="اتصال و تنظیم پنل‌ها" />
-        <NavRow href="/admin/products" icon="product" title="محصولات" description="تعرفه‌ها و پلن‌های قابل ارائه" />
-      </section>
-      <section className="pc-card">
-        <h2 className="pc-section-title">مدیریت حساب‌ها</h2>
-        <NavRow href="/admin/partners" icon="users" title="همکاران" description="حساب‌ها و اعتبارها" />
-        <NavRow href="/admin/subscriptions" icon="layers" title="اشتراک‌ها" description="مشاهده و بررسی اشتراک‌ها" />
-      </section>
-      <section className="pc-card">
-        <h2 className="pc-section-title">پیگیری و حسابرسی</h2>
-        <NavRow href="/admin/operations" icon="clock" title="عملیات ناتمام" description="بررسی وضعیت و ثبت تصمیم" />
-        <NavRow href="/admin/ledger" icon="receipt" title="دفترکل" description="بازبینی ثبت‌های مالی" />
-      </section>
-    </div>
-  </>;
+export default function AdminHome(){
+  const {summary,error}=useHomeSummary("admin");const [range,setRange]=useState(recentPeriod);const [report,setReport]=useState<Report|null>(null);const [reportError,setReportError]=useState("");
+  useEffect(()=>{let active=true;setReport(null);setReportError("");const q=new URLSearchParams({...range,limit:"1",partner_limit:"1",product_limit:"1"});api<Report>(`/admin/reports?${q}`).then(v=>active&&setReport(v)).catch(e=>active&&setReportError(e.message));return()=>{active=false;};},[range.start,range.end]);
+  return <div className="space-y-4"><PageHead title="داشبورد مدیریت" description="نمای کلی کسب‌وکار و مسیرهای اقدام"/>
+    <div className="pc-card space-y-3"><DateRangeControl value={range} onChange={setRange}/></div>
+    {reportError?<Banner>{reportError}</Banner>:report?<section className="pc-wallet"><p className="pc-wallet-label">برداشت قطعی تومان بابت سفارش‌های دوره</p><strong><Money value={report.metrics.toman} format={formatToman}/></strong><p className="pc-wallet-caption">{formatDate(report.period.start)} تا {formatDate(report.period.end)} · تاریخ ثبت سفارش قطعی</p>{report.metrics.missing_details>0&&<p>جمع فقط بر اساس اطلاعات تاریخی موجود</p>}<div className="mt-4"><ActionLink href="/admin/reports" secondary>گزارش کامل</ActionLink></div></section>:<Skeleton label="در حال بارگیری خلاصهٔ مالی…"/>}
+    {error?<Banner>{error}</Banner>:<><div className="grid grid-cols-2 lg:grid-cols-4 gap-3"><Metric icon="users" label="همکاران" value={summary?.partners} href="/admin/partners"/><Metric icon="layers" label="اشتراک‌ها" value={summary?.subscription_count} href="/admin/subscriptions"/><Metric icon="product" label="محصولات" value={summary?.products} href="/admin/products"/><Metric icon="panels" label="پنل‌ها" value={summary?.panels} href="/admin/panels"/></div>{summary&&<SubscriptionsOverview summary={summary} scope="admin"/>}</>}
+    <section className="pc-card"><h2 className="pc-section-title">دسترسی سریع</h2><div className="grid gap-3 grid-cols-2 lg:grid-cols-4"><ActionLink icon="plus" href="/admin/partners/new">همکار جدید</ActionLink><ActionLink icon="product" href="/admin/products/new" secondary>محصول جدید</ActionLink><ActionLink icon="panels" href="/admin/panels/new" secondary>پنل جدید</ActionLink><ActionLink icon="wallet" href="/admin/partners" secondary>انتخاب همکار برای تعدیل</ActionLink></div></section>
+    {summary&&<RecentTransactions scope="admin" rows={summary.recent}/>}
+  </div>;
 }

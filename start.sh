@@ -46,3 +46,9 @@ if ! pp_wait_for_ready web 3741 "http://127.0.0.1:3741/" web; then
 fi
 echo "API health ok."
 echo "Web health ok."
+if ! pp_launch_service partner-ban bash "$PP_ROOT/scripts/run-partner-ban-worker.sh" "$python" \
+      --ready-file "$PP_ROOT/runtime/pids/partner-ban.ready" || ! pp_wait_for_partner_ban_ready; then
+  pp_abort_started_services "The partner blocking worker did not become ready. See logs/partner-ban.log."
+  exit 1
+fi
+echo "Partner blocking worker ready."

@@ -8,6 +8,8 @@ const items: NavItem[] = [
   { href: "/partner/subscriptions", label: "اشتراک‌ها", icon: "layers" },
   { href: "/partner/products", label: "محصولات", icon: "product" },
   { href: "/partner/ledger", label: "حساب مالی", icon: "wallet" },
+  { href: "/partner/reports", label: "گزارش‌ها", icon: "reports" },
+  { href: "/partner/account", label: "حساب من", icon: "user" },
 ];
 
 export default function PartnerLayout({ children }: { children: ReactNode }) {

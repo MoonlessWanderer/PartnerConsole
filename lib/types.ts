@@ -16,12 +16,21 @@ export type Quote = {
   gb_refund: string;
   days_refund: number;
   used_gb: string | null;
+  used_bytes?: number | null;
   balance_toman: number;
   credit_gb: string;
   credit_days: number;
   price_per_gb: number;
   price_per_day: number;
   product_name: string;
+  before_cap_gb?: string | null;
+  after_cap_gb?: string | null;
+  before_end_jalali?: string | null;
+  after_end_jalali?: string | null;
+  remaining_after_gb?: string | null;
+  remaining_after_bytes?: number | null;
+  remaining_after_days?: number | null;
+  usage_read_at?: string | null;
 };
 
 export type Product = {
@@ -34,12 +43,32 @@ export type Product = {
   price_per_gb: number;
   price_per_day: number;
   active: boolean;
+  archived?: boolean;
+  can_create?: boolean;
+  effective_purchase_allowed?: boolean;
+  sales_suspended?: boolean;
+  min_order_gb?: string | null;
+  max_order_gb?: string | null;
+  min_order_days?: number | null;
+  max_order_days?: number | null;
+  allow_increase_gb?: boolean;
+  allow_increase_days?: boolean;
+  allow_decrease_gb?: boolean;
+  allow_decrease_days?: boolean;
+  allow_delete?: boolean;
+  allow_reset_traffic?: boolean;
+  allow_reset_link?: boolean;
+  allow_ban?: boolean;
+  allow_unban?: boolean;
+  presets?: Array<{id:number; title:string; traffic_cap_gb:string; days:number; sort_order:number; active:boolean; version:number}>;
   credit_gb?: string;
   credit_days?: number;
 };
 
 export type SubscriptionRow = {
   id: number;
+  product_id?: number;
+  used_at_jalali?: string | null;
   partner_username?: string | null;
   product_name?: string | null;
   panel_name?: string | null;
@@ -59,4 +88,9 @@ export type SubscriptionRow = {
   subscribe_url_fallback?: boolean;
   live_error?: string | null;
   balance_toman?: number;
+};
+
+export type SubscriptionPage = {
+  items: SubscriptionRow[];
+  total: number | null;
 };

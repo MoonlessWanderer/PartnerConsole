@@ -65,3 +65,12 @@ Review exact 39 PNGs, not approximate moodboards. Match each pair's spatial hier
 
 
 **Font verification:** Record baseline and final SHA-256 asset manifests, unchanged declarations/fallback and dependencies, and browser font-loading/computed-family evidence for both roles and responsive layouts. Explain any font-metric deviations in Persian; preserve Vazirmatn even if the reference text geometry differs. All progress and delivery reports to the owner must be Persian.
+
+## مرحلهٔ بعد — توکن‌های مشترک و رفتار نمایش
+
+- پوستهٔ باز ۲۴۰px، جمع‌شده ۷۲px، هدر دسکتاپ ۷۲px، سطح‌های کاغذی با شعاع ۱۴px؛ از `app/quiet-luxury.css` استفاده می‌شود. گروه‌های منو از یک فهرست مسیر و نقش می‌آیند؛ موبایل منوی پایین و sheet مستقل دارد.
+- حالت روشن: زمینه `#f7f4ef`، سطح `#fffefc`، پوسته `#faf8f4`، یشمی `#07584f` و جوهر `#162725`. حالت تیره: زمینه `#111c18`، سطح `#192720`، پوسته `#14221b`، رنگ اصلی `#8bc8ad` و متن `#e7efe9`. توکن‌های معنایی مرز و وضعیت، نه معکوس‌سازی رنگ، به‌کار می‌روند. فایل‌ها و تعریف‌های اصلی وزیرمتن دست‌نخورده‌اند.
+- انتقال معمول و Dialog/Sheet حدود ۲۲۰ms، ورود موفق کوتاه، و همهٔ حرکت‌ها تابع `prefers-reduced-motion`. مقدار مالی انیمیشن شمارشی ندارد. اثر کیف پول فقط با اثر انگشت opaque حساب و موجودی معتبر سرور در کارت قابل مشاهده اجرا می‌شود؛ مقدار پول خام ذخیره نمی‌شود.
+- ترجیح تم و جمع‌شدگی پوسته در مرورگر، حریم خصوصی نمایش به تفکیک نقش و شناسهٔ پایدار حساب. `FinancialValue` مقدار پوشیده را به‌جای متن خام رندر می‌کند. `PrivacyGate` پیش از نمایش آگاهانهٔ داده و تأیید مالی، اقدام را ارائه نمی‌دهد.
+- تقویم: ناوبری ماه قبل فیزیکی سمت چپ، ماه بعد سمت راست؛ شبکه RTL، انتخاب صریح ماه و سال و میانبرها. برای بازه، `JalaliDateRange` از همان مولفه استفاده می‌کند.
+- PWA: نصب نقش مدیر/همکار با manifest؛ worker فقط منابع عمومی مجاز را نگه می‌دارد. API، مسیرهای احرازشده، HTML و دادهٔ خصوصی بدون cache پایدار. آفلاین فقط صفحهٔ وضعیت اتصال و بدون عملیات مالی/صف خودکار است.

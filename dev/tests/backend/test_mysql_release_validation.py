@@ -54,13 +54,19 @@ from app.services.subscriptions import (
 )
 from local_http import BACKEND, local_server
 from test_billing import NOW, PanelSim, gateway, jalali, seed, sim  # noqa: F401  (sim is a fixture)
-from test_mysql_compatibility import migration_config
+from test_mysql_compatibility import migration_config, migration_head
 from test_mysql_integration import isolated_mysql_url
+from test_partner_ban_legacy_review import LEGACY_CASES, old_ban_checkout, run_upgrade_review_case  # noqa: F401
 from test_stage35 import setup  # noqa: F401  (fixture)
 from test_stage6_http import ADMIN, PASSWORD, deletion_panel, login  # noqa: F401  (deletion_panel is a fixture)
 
-HEAD = "0005_security_state"
+HEAD = migration_head()
 _serial = itertools.count(1)
+
+
+@pytest.mark.parametrize("method", LEGACY_CASES)
+def test_b78_mysql_upgrade_and_safe_target_decision(old_ban_checkout, new_schema, tmp_path, monkeypatch, method):
+    run_upgrade_review_case(old_ban_checkout, new_schema(revision=None), method, tmp_path, monkeypatch)
 
 
 @pytest.fixture(scope="module")
@@ -129,7 +135,8 @@ def replay_on_mysql(new_schema, engines, monkeypatch):
     """Point the SQLite engines created by the replayed suites at fresh MySQL schemas."""
     mapped = {}
 
-    def mysql_for(sqlite_url):
+    def mysql_for(sqlite_url, *, sqlite_write=False):
+        # MySQL takes row locks independently of the SQLite writer option.
         if sqlite_url not in mapped:
             mapped[sqlite_url] = engines(new_schema())
         return mapped[sqlite_url]
@@ -228,6 +235,13 @@ def production_settings(monkeypatch):
     return apply
 
 
+RETIRED_PRESENCE_TABLES = {"presence_cache", "presence_observations"}
+
+
+def _include_active_schema_object(name, type_, _parent_names):
+    return type_ != "table" or name not in RETIRED_PRESENCE_TABLES
+
+
 def _schema_report(engine, schema):
     with engine.connect() as conn:
         tables = set(inspect(conn).get_table_names())
@@ -237,7 +251,11 @@ def _schema_report(engine, schema):
             "SELECT DISTINCT table_collation FROM information_schema.tables WHERE table_schema = :s"),
             {"s": schema}).scalars())
         revision = conn.scalar(text("SELECT version_num FROM alembic_version")) if "alembic_version" in tables else None
-        diffs = compare_metadata(MigrationContext.configure(conn, opts={"compare_type": True}), Base.metadata)
+        context = MigrationContext.configure(conn, opts={
+            "compare_type": True,
+            "include_name": _include_active_schema_object,
+        })
+        diffs = compare_metadata(context, Base.metadata)
     return tables, engines_used, collations, revision, diffs
 
 
@@ -265,7 +283,7 @@ def test_mysql_bootstrap_on_empty_schema_rerun_and_admin_password_kept(new_schem
     assert code == 0, output
     engine = engines(url)
     tables, engines_used, collations, revision, diffs = _schema_report(engine, schema)
-    assert tables == set(Base.metadata.tables) | {"alembic_version"}
+    assert tables == set(Base.metadata.tables) | {"alembic_version"} | RETIRED_PRESENCE_TABLES
     assert engines_used == {"InnoDB"} and collations == {"utf8mb4_0900_bin"}
     assert revision == HEAD
     assert _unexplained_drift(diffs) == [], diffs
@@ -364,10 +382,8 @@ def test_mysql_failed_ddl_midway_keeps_old_revision_and_blocks_workers(new_schem
     url = new_schema(revision="0004_subscription_identity")
     schema = url.rsplit("/", 1)[1].split("?", 1)[0]
     engine = engines(url)
-    with sessionmaker(bind=engine)() as db:
-        partner, _ = seed(db, balance=700)
-        partner.username = "synthetic_before_failure"
-        db.commit()
+    from test_next_upgrade import legacy_seed
+    legacy_seed(engine, username="synthetic_before_failure", balance=700)
     with engine.begin() as conn:
         # 0005 creates login_throttles first; this conflicting table makes its
         # second CREATE TABLE fail after MySQL has implicitly committed the first.
@@ -592,6 +608,11 @@ def test_mysql_credit_adjustment_response_waits_for_commit(
             return credit, ledger
 
         assert credit_and_ledger() == ((0, 0), [])
+        app_path = f"/api/admin/partners/{partner_id}/adjust"
+        adjustment_body = {"asset": asset, "amount": amount, "product_id": product_id}
+        quoted = api.post(app_path + "/quote", headers=admin, json=adjustment_body)
+        assert quoted.status_code == 200
+        adjustment_body["consent_token"] = quoted.json()["consent_token"]
         writes = set()
         driver_commit = engine.dialect.do_commit
 
@@ -619,9 +640,8 @@ def test_mysql_credit_adjustment_response_waits_for_commit(
             return result
 
         monkeypatch.setattr(engine.dialect, "do_commit", observe_commit)
-        app_path = f"/api/admin/partners/{partner_id}/adjust"
         response = api.post(app_path, headers=admin,
-                            json={"asset": asset, "amount": amount, "product_id": product_id})
+                            json=adjustment_body)
         if reject_commit:
             assert response.status_code == 500
             assert events == ["connection-killed", ("http", 500)]
@@ -1331,3 +1351,20 @@ def test_mysql_refund_lease_takeover_keeps_staged_credit_invisible_and_posts_onc
         assert reconcile_pending(db, lambda _panel: gateway(sim)) == 0
         assert (db.get(Subscription, sub_id) is None) == (kind == "delete")
     _assert_after_panel(sessions, sim, kind, v2_id, op_id, start, before, pid, product_id)
+
+
+def test_mysql_legacy_blocking_preserves_checkpoints_across_upgrade(new_schema, engines, monkeypatch):
+    from test_partner_ban_jobs import exercise_legacy_checkpoint, legacy_fixture
+
+    url = new_schema(revision="0009_account_notices")
+    engine = engines(url)
+    fixture = legacy_fixture(engine)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(settings, "database_url", url)
+        command.upgrade(migration_config(), "head")
+        command.upgrade(migration_config(), "head")
+    exercise_legacy_checkpoint(fixture, monkeypatch)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(settings, "database_url", url)
+        with pytest.raises(RuntimeError, match="Older workers"):
+            command.downgrade(migration_config(), "0009_account_notices")

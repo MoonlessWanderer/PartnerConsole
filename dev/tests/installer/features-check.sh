@@ -99,7 +99,7 @@ chmod 600 "$work/backups/partnerconsole-v102.sql"
 if pp_backup_accept "$work/backups/partnerconsole-v102.sql"; then
   fail "a backup without a checksum was accepted"
 fi
-pp_backup_known_version "0005_security_state" || fail "the current migration was rejected"
+pp_backup_known_version "0009_account_notices" || fail "the current migration was rejected"
 if pp_backup_known_version "9999_future"; then fail "an unknown migration was accepted"; fi
 ok "backup safety"
 

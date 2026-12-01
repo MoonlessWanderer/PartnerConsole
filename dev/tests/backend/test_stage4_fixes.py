@@ -3,9 +3,11 @@ import json
 import httpx
 import pytest
 from sqlalchemy import select
+from partner_ban_fixtures import drive_partner_ban, set_partner_ban, worker_clock
 from app.core.errors import AppError, V2BoardError
 from app.integrations.v2board import V2BoardClient
 from app.models import Subscription, PanelOperation, PartnerProductCredit
+from app.services.partner_ban import set_account_ban
 from app.services.money_sync import _read_remote, reconcile_pending
 from app.services.subscriptions import Actor, delete_subscription, increase_subscription, set_subscription_ban, reset_link, update_note
 from test_billing import gateway, NOW
@@ -67,7 +69,7 @@ def test_remote_user_survives_so_local_delete_must_not_complete(setup, kind):
 from test_security import security_api, bearer
 from app.api import partner as routes
 from app.models import Partner, Subscription
-from app.services.subscriptions import set_partner_ban, Actor
+from app.services.subscriptions import Actor
 
 def test_authenticated_unban_cannot_bypass_completed_admin_ban(security_api, monkeypatch):
     client, sessions, ids = security_api
@@ -99,7 +101,7 @@ def test_authenticated_unban_cannot_bypass_completed_admin_ban(security_api, mon
         if not triggered:
             triggered = True
             with sessions() as admin_db:
-                set_partner_ban(admin_db, partner_id=ids['partner'], banned=True, actor=Actor('admin', 1), gateway_factory=lambda panel: Gateway())
+                set_account_ban(admin_db, ids['partner'], True)
         return original(db, sub_id, partner_id)
     monkeypatch.setattr(routes, 'get_subscription', interleaved)
     monkeypatch.setattr(routes, 'client_for_panel', lambda panel: Gateway())
@@ -116,7 +118,7 @@ def test_documented_mutation_acknowledgement_is_accepted(method):
 
 
 @pytest.mark.parametrize("applied", [False, True])
-def test_uncertain_batch_ack_stays_pending_and_resumes(setup, applied):
+def test_uncertain_batch_ack_stays_pending_until_remote_status_is_read(setup, applied, monkeypatch):
     sessions, sim, pid, ids, balance, _path = setup
     original = sim.handler
 
@@ -128,22 +130,25 @@ def test_uncertain_batch_ack_stays_pending_and_resumes(setup, applied):
         return original(request)
 
     sim.handler = damaged
+    advance = worker_clock(monkeypatch)
     with sessions() as db:
-        with pytest.raises(AppError):
-            set_partner_ban(db, partner_id=pid, banned=True,
-                            actor=Actor("admin", 1), gateway_factory=lambda panel: gateway(sim))
-        db.rollback()
+        set_partner_ban(db, partner_id=pid, banned=True,
+                        actor=Actor("admin", 1), gateway_factory=lambda panel: gateway(sim))
         operation = db.scalar(select(PanelOperation).where(PanelOperation.kind == "partner_ban"))
         assert operation.status == "pending"
         assert operation.lease_token is None
-        assert not any(target["done"] for target in json.loads(operation.payload)["targets"])
+        assert "targets" not in json.loads(operation.payload)
         assert not db.get(Subscription, ids[0]).blocked_by_partner_ban
         assert db.get(Partner, pid).balance_toman == balance
         sim.handler = original
-        assert reconcile_pending(db, lambda panel: gateway(sim)) == 1
+        assert reconcile_pending(db, lambda panel: gateway(sim)) == 0
+        updates = len(sim.updates)
+        advance(120)
+        drive_partner_ban(db, lambda panel: gateway(sim))
         db.expire_all()
-        assert db.get(PanelOperation, operation.id).status == "completed"
-        assert all(db.get(Subscription, sid).blocked_by_partner_ban for sid in ids)
+        assert db.get(PanelOperation, operation.id).status == ("attention" if applied else "completed")
+        assert all(db.get(Subscription, sid).blocked_by_partner_ban is not applied for sid in ids)
+        assert len(sim.updates) - updates == (0 if applied else len(ids))
         assert all(user["banned"] == 1 for user in sim.users.values())
         assert db.get(Partner, pid).balance_toman == balance
         assert reconcile_pending(db, lambda panel: gateway(sim)) == 0

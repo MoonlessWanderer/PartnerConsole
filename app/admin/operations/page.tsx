@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useParams } from "next/navigation";
 import { api } from "@/lib/api";
+import { FinancialValue, usePreferences } from "@/components/Preferences";
 import { faDigits, formatGb, formatInt, formatToman } from "@/lib/format";
 import {
   Decision,
@@ -29,7 +30,7 @@ import {
   shownError,
   statusTone,
 } from "@/lib/attention";
-import { Badge, Banner, Button, Field, inputClass } from "@/components/ui";
+import { Skeleton, Badge, Banner, Button, Field, inputClass } from "@/components/ui";
 import { ActionLink, Facts, PageHead, ResponsiveTable } from "@/components/Design";
 
 const FILTERS: { value: OperationStatus | ""; label: string }[] = [
@@ -64,9 +65,10 @@ function PanelStateView({ op }: { op: OperationDetail }) {
 
 function EffectsView({ op, decision }: { op: Operation; decision: Decision }) {
   const result = effects(op, decision);
+  const walletEffect = /[0-9۰-۹]/.test(result.wallet) ? <FinancialValue>{result.wallet}</FinancialValue> : result.wallet;
   return (
     <div className="pc-operation-effects">
-      <Facts rows={[["کیف پول و اعتبار", result.wallet], ["دفتر حساب", result.ledger], ["پنل", result.panel]]}/>
+      <Facts rows={[["کیف پول و اعتبار", walletEffect], ["دفتر حساب", result.ledger], ["پنل", result.panel]]}/>
     </div>
   );
 }
@@ -78,10 +80,11 @@ function Amounts({ op }: { op: Operation }) {
     ["کاربر", <bdi dir="ltr">{op.username || "—"}</bdi>],
     ["همکار · محصول", `#${faDigits(op.partner_id)} · #${faDigits(op.product_id)}`],
   ];
-  if (op.charge_toman) rows.push(["هزینهٔ گرفته‌شده", formatToman(op.charge_toman)]);
-  if (Number(op.charge_gb_from_credit || 0) > 0) rows.push(["از اعتبار گیگ", formatGb(op.charge_gb_from_credit)]);
-  if (Number(op.charge_days_from_credit || 0) > 0) rows.push(["از اعتبار روز", `${formatInt(op.charge_days_from_credit)} روز`]);
-  if (op.gb_back) rows.push([refundLabel(op.refund_state), `${formatGb(op.gb_back)} و ${formatInt(op.days_back)} روز`]);
+  const hasCreditSplit = op.charge_gb_from_credit != null || op.charge_days_from_credit != null;
+  if (op.charge_toman || hasCreditSplit) rows.push(["هزینهٔ گرفته‌شده", <FinancialValue>{formatToman(op.charge_toman)}</FinancialValue>]);
+  if (op.charge_gb_from_credit != null) rows.push(["از اعتبار گیگ", <FinancialValue>{formatGb(op.charge_gb_from_credit)}</FinancialValue>]);
+  if (op.charge_days_from_credit != null) rows.push(["از اعتبار روز", <FinancialValue>{formatInt(op.charge_days_from_credit)} روز</FinancialValue>]);
+  if (op.gb_back) rows.push([refundLabel(op.refund_state), <FinancialValue>{formatGb(op.gb_back)} و {formatInt(op.days_back)} روز</FinancialValue>]);
   if (op.new_cap_gb) rows.push(["سقف", `${op.old_cap_gb ? `${formatGb(op.old_cap_gb)} ← ` : ""}${formatGb(op.new_cap_gb)}`]);
   rows.push(["ارسال به پنل", op.panel_applied ? "اعمال‌شده" : op.panel_sent ? "فرستاده شده، نتیجه نامعلوم" : "فرستاده نشده"]);
 
@@ -89,7 +92,7 @@ function Amounts({ op }: { op: Operation }) {
     <>
       <Facts rows={rows}/>
       {hasShortfall(op) ? (
-        <Banner tone="warn">اختلاف مالی باقی‌مانده: {formatGb(op.shortfall_gb)} و {formatInt(op.shortfall_days)} روز</Banner>
+        <Banner tone="warn">اختلاف مالی باقی‌مانده: <FinancialValue>{formatGb(op.shortfall_gb)} و {formatInt(op.shortfall_days)} روز</FinancialValue></Banner>
       ) : null}
       {error ? <Banner>{error}</Banner> : null}
       {op.resolution ? <div>تصمیم قبلی: {op.resolution === "close" ? "بستن عملیات" : "تلاش دوباره"} — {op.resolution_note || ""}</div> : null}
@@ -101,6 +104,7 @@ const root = "/admin/operations";
 
 export default function AdminOperations() {
   const {id}=useParams<{id?:string}>();
+  const { privacy, setPrivacy } = usePreferences();
   const [resolving,setResolving]=useState(false);
   const [loaded,setLoaded]=useState(false);
   const [filter, setFilter] = useState<OperationStatus | "">("attention");
@@ -146,7 +150,7 @@ export default function AdminOperations() {
   }
 
   async function submit() {
-    if (!current || inFlight.current) return;
+    if (!current || inFlight.current || privacy) return;
     const problem = formProblem(current, form);
     if (problem) {
       setError(problem);
@@ -185,6 +189,7 @@ export default function AdminOperations() {
 
   const listHref=root+"?"+new URLSearchParams({status:filter});
   const confirmation=confirming&&chosen&&current&&form.decision;
+  const revealAmounts = privacy && <Button tone="ghost" onClick={()=>setPrivacy(false)}>نمایش آگاهانهٔ مبلغ و اعتبار برای تأیید</Button>;
 
   if(!id) return <div className="space-y-4">
     <PageHead title="عملیات ناتمام" description="پیگیری وضعیت و تصمیم‌های بازیابی" />
@@ -198,8 +203,10 @@ export default function AdminOperations() {
           const kind=KIND_LABEL[row.kind]||row.kind;
           const status=<Badge tone={statusTone(row.status)}>{OPERATION_STATUS_LABEL[row.status]||row.status}</Badge>;
           const user=<bdi dir="ltr">{row.username||"—"}</bdi>;
-          const action=<ActionLink href={root+"/"+row.id+"?"+new URLSearchParams({status:filter})} secondary>جزئیات</ActionLink>;
-          return {id:row.id,cells:[faDigits(row.id),kind,user,status,row.charge_toman?formatToman(row.charge_toman):"—",shownError(row.last_error)||"—",moment(row.updated_at),action],
+          const action=row.kind==="partner_ban"
+            ? <ActionLink href={`/admin/partners/${row.partner_id}/access?operation_id=${row.id}`} secondary>وضعیت مسدودی</ActionLink>
+            : <ActionLink href={root+"/"+row.id+"?"+new URLSearchParams({status:filter})} secondary>جزئیات</ActionLink>;
+          return {id:row.id,cells:[faDigits(row.id),kind,user,status,<FinancialValue>{row.charge_toman==null?"—":formatToman(row.charge_toman)}</FinancialValue>,shownError(row.last_error)||"—",moment(row.updated_at),action],
             title:kind+" #"+faDigits(row.id),summary:<>{user} · {moment(row.updated_at)}</>,aside:status,action};
         })}/>}
   </div>;
@@ -210,15 +217,21 @@ export default function AdminOperations() {
     {error && <Banner>{error}</Banner>}
     {notice && <Banner tone="ok">{notice}</Banner>}
     <DraftLeaveWarning dirty={resolving && !submitting && Boolean(form.decision || form.note.trim() || form.checkedPanel)}/>
-    {!current ? !error&&<p role="status" className="pc-card">در حال بارگیری عملیات…</p> : confirmation ? (
+    {!current ? !error&&<Skeleton label="در حال بارگیری عملیات…"/> : current.kind==="partner_ban" ? (
+      <section className="pc-card space-y-2">
+        <Badge tone={statusTone(current.status)}>{OPERATION_STATUS_LABEL[current.status]}</Badge>
+        <ActionLink href={`/admin/partners/${current.partner_id}/access?operation_id=${current.id}`}>وضعیت مسدودی گروهی اشتراک‌ها</ActionLink>
+      </section>
+    ) : confirmation ? (
       <section className="pc-card pc-form-card mx-auto max-w-2xl">
         <h2 className="pc-section-title">{decisionLabel(current, form.decision as Decision)}</h2>
         <Banner tone="warn">{chosen.warning}</Banner>
         <Facts rows={[["شماره عملیات",faDigits(current.id)],["توضیح",form.note.trim()]]}/>
         <p className="text-sm">{chosen.summary}</p>
         <EffectsView op={current} decision={form.decision as Decision}/>
+        {revealAmounts}
         <div className="flex flex-wrap gap-2">
-          <Button tone={form.decision==="close"?"danger":"primary"} disabled={submitting} onClick={submit}>{submitting?"در حال ثبت…":"تأیید و ثبت"}</Button>
+          <Button tone={form.decision==="close"?"danger":"primary"} disabled={submitting || privacy} onClick={submit}>{submitting?"در حال ثبت…":"تأیید و ثبت"}</Button>
           <Button tone="ghost" disabled={submitting} onClick={()=>setConfirming(false)}>بازگشت</Button>
         </div>
       </section>
@@ -235,13 +248,14 @@ export default function AdminOperations() {
             <textarea className={inputClass+" min-h-24"} maxLength={NOTE_MAX} value={form.note} onChange={e=>setForm({...form,note:e.target.value})}/>
           </Field>
           {form.decision==="close"&&hasShortfall(current)&&<label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-1 pc-operation-check" checked={form.acceptShortfall} onChange={e=>setForm({...form,acceptShortfall:e.target.checked})}/>
-            <span>اختلاف {formatGb(current.shortfall_gb)} و {formatInt(current.shortfall_days)} روز را می‌پذیرم؛ این مقدار دیگر پس گرفته نمی‌شود.</span>
+            <input type="checkbox" className="mt-1 pc-operation-check" checked={form.acceptShortfall} disabled={privacy} onChange={e=>setForm({...form,acceptShortfall:e.target.checked})}/>
+            <span>اختلاف <FinancialValue>{formatGb(current.shortfall_gb)} و {formatInt(current.shortfall_days)} روز</FinancialValue> را می‌پذیرم؛ این مقدار دیگر پس گرفته نمی‌شود.</span>
           </label>}
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1 pc-operation-check" checked={form.checkedPanel} onChange={e=>setForm({...form,checkedPanel:e.target.checked})}/>
             <span>وضعیت پنل را بررسی کردم و پیامد این تصمیم را می‌دانم.</span>
           </label>
+          {form.decision === "close" && hasShortfall(current) && revealAmounts}
           {problem&&form.decision&&<p className="pc-quiet">{problem}</p>}
           <div className="flex gap-2"><Button type="submit" disabled={Boolean(problem)}>ادامه</Button><Button tone="ghost" onClick={()=>setResolving(false)}>انصراف</Button></div>
         </form>

@@ -9,11 +9,12 @@ import httpx
 import pytest
 from sqlalchemy import select
 
+from partner_ban_fixtures import set_partner_ban
 from app.core.errors import AppError, V2BoardError
 from app.integrations.v2board import V2BoardClient
 from app.models import PanelOperation, Subscription
 from app.services.money_sync import reconcile_pending, resolve_attention
-from app.services.subscriptions import Actor, create_subscription, reset_traffic, set_partner_ban
+from app.services.subscriptions import Actor, create_subscription, reset_traffic
 from test_billing import GB, NOW, PanelSim, _Cut, _toman_ledgers, gateway, jalali, seed
 from test_stage11_reproductions import _make_sub, _reset_op, db  # noqa: F401
 

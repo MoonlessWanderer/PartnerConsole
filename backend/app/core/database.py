@@ -1,6 +1,6 @@
 from sqlalchemy import create_engine, event
-from sqlalchemy.engine import make_url
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import settings
 from app.core.db_types import MYSQL_TABLE_OPTIONS
@@ -10,27 +10,33 @@ class Base(DeclarativeBase):
     __table_args__ = MYSQL_TABLE_OPTIONS
 
 
-def make_engine(url: str | None = None):
+def make_engine(url: str | None = None, *, sqlite_write: bool = False) -> Engine:
+    """Select a writer explicitly when SQLite work can change stored state."""
     database_url = url or settings.database_url
     if database_url.startswith("sqlite"):
         engine = create_engine(
             database_url,
             connect_args={"check_same_thread": False, "timeout": 30},
+            execution_options={"sqlite_write": sqlite_write},
             hide_parameters=True,
         )
 
         @event.listens_for(engine, "connect")
         def _sqlite_connect(dbapi_connection, _connection_record):
-            # SQLAlchemy emits BEGIN itself. Without this, two deferred
-            # transactions can both read a balance and overwrite each other.
+            # SQLAlchemy emits BEGIN so reads, DDL and savepoints participate
+            # in transactions even with sqlite3's legacy transaction mode.
             dbapi_connection.isolation_level = None
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.close()
 
         @event.listens_for(engine, "begin")
-        def _sqlite_begin_immediate(connection):
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        def _sqlite_begin(connection):
+            if connection.get_execution_options()["sqlite_write"]:
+                # Reserve the writer before reading balances or operation state.
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            else:
+                connection.exec_driver_sql("BEGIN")
 
         return engine
     parsed = make_url(database_url)
@@ -57,4 +63,17 @@ def make_engine(url: str | None = None):
 
 
 engine = make_engine()
-SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+write_engine = engine.execution_options(sqlite_write=True) if engine.dialect.name == "sqlite" else engine
+SessionLocal = sessionmaker(bind=write_engine, autoflush=False, expire_on_commit=False)
+
+
+def use_sqlite_read_transaction(db: Session) -> bool:
+    """Use a deferred transaction after the session's write work has committed."""
+    bind = db.bind
+    if not isinstance(bind, Engine) or bind.dialect.name != "sqlite":
+        return False
+    if bind is write_engine:
+        db.bind = engine
+    elif bind.get_execution_options().get("sqlite_write"):
+        db.bind = bind.execution_options(sqlite_write=False)
+    return True

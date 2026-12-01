@@ -44,7 +44,14 @@ function endIn(days) {
 
 async function seed() {
   const token = (await request("admin/auth/login", { username: adminUsername, password: adminPassword })).access_token;
-  const admin = (route, body) => request("admin/" + route, body, token);
+  const admin = async (route, body) => {
+    if (route.endsWith("/adjust")) {
+      const quote = await request("admin/" + route + "/quote", body, token);
+      assert.ok(quote.consent_token);
+      body = { ...body, consent_token: quote.consent_token };
+    }
+    return request("admin/" + route, body, token);
+  };
   const panel = await admin("panels", {
     name: "پنل اصلی", base_url: lab, secure_path: "labsecure", admin_email: "admin@panel.test", admin_password: "secret",
   });
@@ -72,6 +79,7 @@ async function seed() {
 
 const result = [];
 const field = (p, name) => p.getByLabel(name, { exact: true });
+const { chooseOrderDays } = require("./calendar-fixture.cjs");
 const button = (p, name) => p.getByRole("button", { name, exact: true });
 const h1 = (p, name) => p.getByRole("heading", { name, level: 1 });
 const hiddenValues = (p) => [
@@ -216,9 +224,9 @@ async function exercise(browser, fixture, size, viewport) {
     await record(10, admin, "/admin/partners/new", "ایجاد همکار", () => field(admin, "نام کاربری").waitFor());
     await record(11, admin, adminRoot, "پروفایل همکار", nameReady);
     await record(12, admin, adminRoot + "/credits", "اعتبارهای همکار", () => admin.getByText("حرفه‌ای", { exact: true }).filter({visible:true}).first().waitFor());
-    await record(13, admin, adminRoot + "/wallet", "تعدیل موجودی", async () => field(admin, "مقدار (منفی برای کسر)").fill("-15000"));
-    await record(14, admin, adminRoot + "/credits/adjust", "تعدیل اعتبار محصول", async () => field(admin, "مقدار (منفی برای کسر)").fill("4"));
-    await record(15, admin, adminRoot + "/access", "مدیریت دسترسی همکار", () => button(admin, "مسدود کردن همکار").waitFor());
+    await record(13, admin, adminRoot + "/wallet", "تعدیل موجودی", async () => field(admin, "مقدار تعدیل (منفی برای کسر)").fill("-15000"));
+    await record(14, admin, adminRoot + "/credits/adjust", "تعدیل اعتبار محصول", async () => field(admin, "مقدار تعدیل (منفی برای کسر)").fill("4"));
+    await record(15, admin, adminRoot + "/access", "مدیریت دسترسی همکار", () => button(admin, "مسدود کردن حساب").waitFor());
     await record(16, admin, "/admin/subscriptions", "اشتراک‌ها", adminSubReady);
     await record(18, admin, adminSub, "جزئیات اشتراک", adminSubReady);
     await record(19, admin, "/admin/ledger", "دفترکل", () => admin.getByRole("main").getByText("ساخت اشتراک", { exact: true }).filter({ visible: true }).first().waitFor());
@@ -259,7 +267,7 @@ async function exercise(browser, fixture, size, viewport) {
       await field(partner, "نام کاربری").fill("preview_" + runId);
       await field(partner, "حجم (گیگ)").fill("10");
       const ready = partner.waitForResponse(response => response.url() === api + "/api/partner/subscriptions/quote" && response.request().method() === "POST");
-      await button(partner, "۳۱ روز").click();
+      await chooseOrderDays(partner, 31);
       assert.equal((await ready).status(), 200);
     });
     await button(partner, viewport.width < 680 ? "مشاهده پیش‌فاکتور" : "بررسی پیش‌فاکتور").click();

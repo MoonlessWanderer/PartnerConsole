@@ -11,6 +11,12 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
+RETIRED_TABLES = {"presence_cache", "presence_observations"}
+
+
+def include_name(name, type_, _parent_names):
+    # Preserve historical data without treating these tables as active ORM objects.
+    return type_ != "table" or name not in RETIRED_TABLES
 
 
 def run_migrations_offline() -> None:
@@ -30,6 +36,7 @@ def migrate_connection(connection) -> None:
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
+        include_name=include_name,
         render_as_batch=True,
         compare_type=True,
     )
@@ -42,7 +49,7 @@ def run_migrations_online() -> None:
     if supplied is not None:
         migrate_connection(supplied)
         return
-    connectable = make_engine(settings.database_url)
+    connectable = make_engine(settings.database_url, sqlite_write=True)
     try:
         with connectable.connect() as connection:
             migrate_connection(connection)

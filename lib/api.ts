@@ -16,12 +16,14 @@ export function saveSession(token: string, role: string, username: string) {
   localStorage.setItem("pp_token", token);
   localStorage.setItem("pp_role", role);
   localStorage.setItem("pp_username", username);
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") window.dispatchEvent(new Event("pc:session"));
 }
 
 export function clearSession() {
   localStorage.removeItem("pp_token");
   localStorage.removeItem("pp_role");
   localStorage.removeItem("pp_username");
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") window.dispatchEvent(new Event("pc:session"));
 }
 
 export function sessionToken() {
@@ -45,6 +47,7 @@ async function requestWithDeadline<T>(
 ): Promise<T> {
   const controller = new AbortController();
   const write = !["GET", "HEAD"].includes(options.method || "GET");
+  if (write && typeof navigator !== "undefined" && navigator.onLine === false) throw new ApiError("اینترنت قطع است. این اقدام آفلاین ثبت نمی‌شود.", 0);
   const uncertain = "نتیجه درخواست مشخص نیست. پیش از تلاش دوباره، وضعیت را بررسی کنید.";
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -54,7 +57,7 @@ async function requestWithDeadline<T>(
         controller.abort();
       }, REQUEST_TIMEOUT_MS);
     });
-    const request = fetch(`${API_BASE}/api${path}`, { ...options, signal: controller.signal }).then((response) => {
+    const request = fetch(`${API_BASE}/api${path}`, { ...options, cache: "no-store", signal: controller.signal }).then((response) => {
       controller.signal.throwIfAborted();
       return read(response);
     });
@@ -67,11 +70,10 @@ async function requestWithDeadline<T>(
   }
 }
 
-export async function logoutSession(role: "admin" | "partner"): Promise<void> {
-  const token = typeof window === "undefined" ? null : localStorage.getItem("pp_token");
+export async function logoutSession(role: "admin" | "partner", token: string): Promise<void> {
   await requestWithDeadline(`/${role}/auth/logout`, {
     method: "POST",
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    headers: { Authorization: `Bearer ${token}` },
   }, async (response) => {
     if (response.ok || response.status === 401 || response.status === 403) return;
     throw new ApiError("خروج انجام نشد. دوباره تلاش کنید.", response.status);
@@ -79,7 +81,13 @@ export async function logoutSession(role: "admin" | "partner"): Promise<void> {
 }
 
 export async function api<T>(path: string, options: { method?: string; body?: unknown; reviewSession?: string | null } = {}): Promise<T> {
-  const token = typeof window === "undefined" ? null : localStorage.getItem("pp_token");
+  const token = sessionToken();
+  const requestedRole = path.split("/", 2)[1];
+  const isLogin = path.includes("/auth/login");
+  const wrongRole = () => !!token && (requestedRole === "admin" || requestedRole === "partner") && sessionRole() !== requestedRole;
+  if (!isLogin && wrongRole()) {
+    throw new ApiError("نشست تغییر کرده است. دوباره وارد صفحه شوید.", 409);
+  }
   if (options.reviewSession !== undefined && options.reviewSession !== token) {
     throw new ApiError("نشست تغییر کرده است. صفحه را دوباره باز کنید.", 409);
   }
@@ -92,8 +100,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   }, async (response) => {
-    const isLogin = path.includes("/auth/login");
-    if (response.status === 401 && token && !isLogin && sessionToken() === token) {
+    if (response.status === 401 && token && !isLogin && sessionToken() === token && !wrongRole()) {
       const role = localStorage.getItem("pp_role");
       clearSession();
       const stored = sessionStorage.getItem("pp_admin_entry");
@@ -101,9 +108,12 @@ export async function api<T>(path: string, options: { method?: string; body?: un
       window.location.href = role === "admin" && adminEntry ? adminEntry : "/";
     }
     const data = await response.json().catch(() => null);
+    if (!isLogin && response.status !== 401 && (sessionToken() !== token || wrongRole())) {
+      throw new ApiError("نشست تغییر کرده است. دوباره وارد صفحه شوید.", 409);
+    }
     if (!response.ok) {
       const publicCode = response.status < 500
-        ? ["request_rejected", "invalid_input", "http_error", "body_too_large", "financial_consent"].includes(data?.code)
+        ? ["request_rejected", "invalid_input", "http_error", "body_too_large", "financial_consent", "edit_conflict", "partner_ban_conflict"].includes(data?.code)
         : ["operation_status", "panel_timeout", "panel_unavailable"].includes(data?.code);
       const detail = publicCode && typeof data?.detail === "string"
         ? data.detail : "دریافت پاسخ معتبر از سرور ممکن نشد. وضعیت درخواست را بررسی کنید.";

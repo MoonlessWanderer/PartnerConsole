@@ -4,6 +4,7 @@ version = "1.0.8"
 description = "Partner Console"
 requires-python = ">=3.12"
 dependencies = [
+  "anyio>=4.0,<5",
   "fastapi>=0.115",
   "uvicorn[standard]>=0.32",
   "sqlalchemy>=2.0.36",

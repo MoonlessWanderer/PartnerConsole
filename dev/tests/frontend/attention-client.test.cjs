@@ -5,17 +5,20 @@ const path = require("node:path");
 const vm = require("node:vm");
 const ts = require("typescript");
 
-function load() {
-  const source = fs.readFileSync(path.join(__dirname, "../../../lib/attention.ts"), "utf8");
+function load(name) {
+  const source = fs.readFileSync(path.join(__dirname, "../../../lib", `${name}.ts`), "utf8");
   const js = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020,
   } }).outputText;
-  const context = { exports: {} };
-  vm.runInNewContext(`(function () {\n${js}\n})();`, context, { filename: "lib/attention.ts" });
+  const context = { exports: {}, require: (module) => {
+    assert.equal(module, "./format");
+    return load("format");
+  } };
+  vm.runInNewContext(`(function () {\n${js}\n})();`, context, { filename: `lib/${name}.ts` });
   return context.exports;
 }
 
-const attention = load();
+const attention = load("attention");
 
 function op(extra = {}) {
   return { id: 7, status: "attention", kind: "reset_traffic", busy: false, retry_action: "resend_reset",
@@ -94,7 +97,7 @@ test("every decision states its effect on the wallet, the ledger and the panel",
   const del = attention.effects(op({ kind: "delete", retry_action: "resend_change" }), "retry");
   assert.match(del.panel, /حذف همین کاربر/);
   const collect = attention.effects(op({ kind: "decrease", retry_action: "collect_shortfall", shortfall_gb: "1.5", shortfall_days: 2 }), "retry");
-  assert.match(collect.wallet, /۱\.۵۰ گیگ و ۲ روز/);
+  assert.match(collect.wallet, /۱\.۵ گیگ و ۲ روز/);
   assert.match(collect.ledger, /ردیف منفی/);
   assert.match(collect.panel, /هیچ درخواستی/);
   const close = attention.effects(op({ shortfall_gb: "1", shortfall_days: 0 }), "close");

@@ -16,7 +16,7 @@ LISTENING = re.compile(r"Uvicorn running on (http://127\.0\.0\.1:\d+)")
 
 
 @contextmanager
-def local_server(workdir, target, *, env=None):
+def _local_process(workdir, target, args, ready, env):
     # Keep inherited database settings and .env out of the child. Working
     # directories are owned by pytest and this helper never reuses a server.
     child_env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP")
@@ -30,8 +30,7 @@ def local_server(workdir, target, *, env=None):
     log = workdir / f"{target.replace(':', '-')}-{uuid4().hex}.log"
     with log.open("wb") as sink:
         process = subprocess.Popen(
-            [sys.executable, "-B", "-m", "uvicorn", target, "--host", "127.0.0.1",
-             "--port", "0", "--no-access-log", "--no-proxy-headers"],
+            [sys.executable, "-B", "-m", *args],
             cwd=workdir, env=child_env, stdout=sink, stderr=subprocess.STDOUT,
         )
     try:
@@ -39,7 +38,7 @@ def local_server(workdir, target, *, env=None):
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise RuntimeError(f"{target} exited before becoming ready (exit {process.returncode})")
-            match = LISTENING.search(log.read_text(encoding="utf-8", errors="replace"))
+            match = ready.search(log.read_text(encoding="utf-8", errors="replace"))
             if match:
                 yield match.group(1), process
                 return
@@ -53,3 +52,15 @@ def local_server(workdir, target, *, env=None):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+
+
+def local_server(workdir, target, *, env=None):
+    return _local_process(
+        workdir, target, ["uvicorn", target, "--host", "127.0.0.1", "--port", "0",
+                          "--no-access-log", "--no-proxy-headers"], LISTENING, env,
+    )
+
+
+def local_ban_worker(workdir, env):
+    target = "app.partner_ban_worker"
+    return _local_process(workdir, target, [target], re.compile(r"(partner ban worker ready)"), env)

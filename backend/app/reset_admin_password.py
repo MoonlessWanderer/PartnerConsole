@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.database import SessionLocal
-from app.core.security import hash_password
+from app.core.security import hash_password, revoke_account_sessions
 from app.models import AdminUser
 
 _USERNAME = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,63}")
@@ -99,6 +99,7 @@ def _commit_password(db, admin, password: str) -> None:
     if admin is None:
         raise ValueError("Admin not found; this command does not create accounts or run migrations")
     admin.password_hash = hash_password(password)
+    revoke_account_sessions(db, "admin", admin.id)
     db.commit()
 
 
@@ -128,7 +129,7 @@ def main():
             set_password(db, args.username, password)
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
-    print("Password updated. Rotate ADMIN_JWT_SECRET too if existing sessions must be invalidated.")
+    print("Password updated. Existing administrator sessions have been revoked.")
 
 
 if __name__ == "__main__":

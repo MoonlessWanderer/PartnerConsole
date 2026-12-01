@@ -80,15 +80,15 @@ pp_backup_checksum_state() {
 
 pp_backup_record_checksum() {
   local file="$1" stamp="$2"
-  sha256sum "$file" | awk -v stamp="$stamp" 'NR==1 {print $1; print "type database"; print "created " stamp}' > "${file}.sha256"
-  chmod 600 "${file}.sha256"
+  sha256sum "$file" | awk -v stamp="$stamp" 'NR==1 {print $1; print "type database"; print "created " stamp}' > "${file}.sha256" &&
+    chmod 600 "${file}.sha256"
 }
 
 pp_backup_create() {
-  pp_prepare_runtime
-  cd "$PP_ROOT"
-  pp_load_env_file "$PP_ROOT/config/api.env"
-  pp_reject_placeholders
+  pp_prepare_runtime || return 1
+  cd "$PP_ROOT" || return 1
+  pp_load_env_file "$PP_ROOT/config/api.env" || return 1
+  pp_reject_placeholders || return 1
   local name
   for name in api web; do
     if pp_leader_matches "$name"; then
@@ -96,7 +96,7 @@ pp_backup_create() {
       return 1
     fi
   done
-  local stamp secret_tmp meta cnf kind target database partial
+  local stamp secret_tmp scratch meta cnf kind target database partial
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   secret_tmp="$PP_ROOT/runtime/tmp"
   if [[ "$(id -u)" -eq 0 ]]; then
@@ -110,17 +110,18 @@ pp_backup_create() {
       return 1
     fi
   fi
-  meta="$secret_tmp/backup-meta"
-  cnf="$secret_tmp/mysql-backup.cnf"
-  rm -f "$meta" "$cnf"
+  scratch="$(mktemp -d "$secret_tmp/backup.XXXXXXXX")" || return 1
+  meta="$scratch/backup-meta"
+  cnf="$scratch/mysql-backup.cnf"
   # A RETURN trap stays set after this function; clear it so callers do not
   # run it again without these locals.
-  trap 'rm -f "$meta" "$cnf"; trap - RETURN' RETURN
+  trap 'rm -f "$meta" "$cnf"; rmdir "$scratch"; trap - RETURN' RETURN
   export PP_ROOT
-  "$PP_ROOT/backend/.venv/bin/python" - "$stamp" "$meta" "$cnf" <<'PY'
+  "$PP_ROOT/backend/.venv/bin/python" - "$stamp" "$meta" "$cnf" <<'PY' || return 1
 import os
-import shutil
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -133,13 +134,41 @@ def option(value: str) -> str:
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
 
+def reserve_backup(suffix: str) -> Path:
+    directory = root / "backups"
+    for serial in range(1000):
+        variant = f"-{serial:03d}" if serial else ""
+        target = directory / f"partnerconsole-{stamp}{variant}{suffix}"
+        partial = Path(f"{target}.partial")
+        if os.path.lexists(target) or os.path.lexists(f"{target}.sha256"):
+            continue
+        try:
+            partial.touch(mode=0o600, exist_ok=False)
+        except FileExistsError:
+            continue
+        if not os.path.lexists(target):
+            return target
+        partial.unlink()
+    raise SystemExit("Could not choose an unused backup name.")
+
 if raw.startswith("sqlite:"):
     source = Path(raw.removeprefix("sqlite:///"))
     if source.resolve() == dev:
         raise SystemExit("Refusing the development SQLite file.")
-    target = root / "backups" / f"partnerconsole-{stamp}.db"
-    shutil.copy2(source, target)
-    os.chmod(target, 0o600)
+    target = reserve_backup(".db")
+    partial = Path(f"{target}.partial")
+    try:
+        # A normal (non-creating) connection can clear its WAL bookkeeping
+        # on close. Read-only connections can leave empty sidecars behind.
+        with closing(sqlite3.connect(f"{source.resolve().as_uri()}?mode=rw", uri=True)) as current:
+            current.execute("PRAGMA query_only=ON")
+            with closing(sqlite3.connect(partial)) as copy:
+                current.backup(copy)
+        partial.chmod(0o600)
+        partial.replace(target)
+    except (OSError, sqlite3.Error):
+        partial.unlink(missing_ok=True)
+        raise SystemExit("The SQLite backup did not finish and was not kept.") from None
     Path(meta_path).write_text(f"sqlite\n{target}\n", encoding="utf-8")
 elif raw.startswith("mysql+pymysql://"):
     parts = urlparse(raw)
@@ -148,7 +177,7 @@ elif raw.startswith("mysql+pymysql://"):
     if any(char in password or char in user for char in "\n\r"):
         raise SystemExit("Database credentials cannot contain a line break.")
     database = unquote(parts.path.lstrip("/").split("?", 1)[0])
-    target = root / "backups" / f"partnerconsole-{stamp}.sql.partial"
+    target = Path(f"{reserve_backup('.sql')}.partial")
     Path(cnf_path).write_text(
         "\n".join([
             "[client]",
@@ -166,14 +195,15 @@ elif raw.startswith("mysql+pymysql://"):
 else:
     raise SystemExit("Unsupported DATABASE_URL.")
 PY
-  kind="$(sed -n '1p' "$meta")"
-  target="$(sed -n '2p' "$meta")"
+  kind="$(sed -n '1p' "$meta")" || return 1
+  target="$(sed -n '2p' "$meta")" || return 1
   if [[ "$kind" == "mysql" ]]; then
     if ! command -v mysqldump >/dev/null 2>&1; then
+      rm -f "$target"
       echo "mysqldump is a system tool and is not installed by this script." >&2
       return 1
     fi
-    database="$(sed -n '3p' "$meta")"
+    database="$(sed -n '3p' "$meta")" || return 1
     if ! mysqldump --defaults-extra-file="$cnf" --single-transaction --skip-lock-tables \
       --skip-add-locks --no-tablespaces --set-gtid-purged=OFF --routines --triggers \
       --default-character-set=utf8mb4 --result-file="$target" "$database"; then
@@ -183,10 +213,10 @@ PY
     fi
     partial="$target"
     target="${target%.partial}"
-    mv "$partial" "$target"
-    chmod 600 "$target"
+    mv "$partial" "$target" || return 1
+    chmod 600 "$target" || return 1
   fi
-  pp_backup_record_checksum "$target" "$stamp"
+  pp_backup_record_checksum "$target" "$stamp" || return 1
   echo "Backup written inside backups/."
   echo "This is a database dump, not a full copy of the installation."
 }
@@ -227,11 +257,82 @@ pp_backup_accept() {
   fi
 }
 
+pp_backup_versions() {
+  printf '%s\n' 0001_initial 0002_panel_operations 0003_operation_lease 0004_subscription_identity \
+    0005_security_state 0006_product_policy 0007_account_sessions 0008_notifications 0009_account_notices \
+    0010_partner_ban_jobs 0011_partner_ban_review 0012_presence_cache 0013_split_blocking
+}
+
 pp_backup_known_version() {
-  case "$1" in
-    0001_initial|0002_panel_operations|0003_operation_lease|0004_subscription_identity|0005_security_state) return 0 ;;
-  esac
-  return 1
+  pp_backup_versions | grep -Fx -- "$1" >/dev/null
+}
+
+pp_backup_restore_sqlite() {
+  "$PP_ROOT/backend/.venv/bin/python" - "$1" "$(pp_backup_versions)" <<'PY'
+import hashlib
+import os
+import shutil
+import sqlite3
+import stat
+import sys
+import tempfile
+from contextlib import closing
+from pathlib import Path
+
+source = Path(sys.argv[1])
+allowed_versions = sys.argv[2].splitlines()
+target = Path(os.environ["DATABASE_URL"].removeprefix("sqlite:///"))
+if target.is_symlink() or target.resolve() == (Path(os.environ["PP_ROOT"]) / "backend/data/partner.db").resolve():
+    raise SystemExit("Refusing to replace the development file or a SQLite symlink.")
+target = target.resolve()
+if not target.is_file():
+    raise SystemExit("The configured SQLite database does not exist.")
+
+def sidecars_present():
+    return any(os.path.lexists(f"{target}{suffix}") for suffix in ("-wal", "-shm", "-journal"))
+
+if sidecars_present():
+    raise SystemExit("SQLite transaction files are still present. Close the database before restore.")
+
+expected = Path(f"{source}.sha256").read_text(encoding="ascii").splitlines()[0]
+previous = target.stat()
+fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.restore-")
+candidate = Path(name)
+try:
+    with os.fdopen(fd, "wb") as output, source.open("rb") as backup:
+        shutil.copyfileobj(backup, output)
+        output.flush()
+        candidate_owner = os.fstat(output.fileno())
+        if (candidate_owner.st_uid, candidate_owner.st_gid) != (previous.st_uid, previous.st_gid):
+            os.fchown(output.fileno(), previous.st_uid, previous.st_gid)
+        os.fchmod(output.fileno(), stat.S_IMODE(previous.st_mode))
+        os.fsync(output.fileno())
+    with candidate.open("rb") as current:
+        if hashlib.file_digest(current, "sha256").hexdigest() != expected:
+            raise SystemExit("The SQLite backup checksum changed during restore.")
+    with closing(sqlite3.connect(f"{candidate.as_uri()}?mode=ro&immutable=1", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise SystemExit("The SQLite backup failed its integrity check.")
+        if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise SystemExit("The SQLite backup has a foreign-key violation.")
+        revisions = db.execute("SELECT version_num FROM alembic_version").fetchall()
+        if len(revisions) != 1 or revisions[0][0] not in allowed_versions:
+            raise SystemExit("The SQLite backup version is not one this release can run.")
+        app_tables = {"partners", "products", "subscriptions", "wallet_ledgers"}
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not app_tables.issubset(tables):
+            raise SystemExit("The SQLite backup is missing required application tables.")
+    actual = target.stat()
+    if target.is_symlink() or sidecars_present() or (actual.st_dev, actual.st_ino, actual.st_mtime_ns, actual.st_size) != (
+        previous.st_dev, previous.st_ino, previous.st_mtime_ns, previous.st_size
+    ):
+        raise SystemExit("The configured SQLite database changed during restore.")
+    candidate.replace(target)
+except (OSError, sqlite3.Error):
+    raise SystemExit("The SQLite restore did not finish. The configured database was not replaced.") from None
+finally:
+    candidate.unlink(missing_ok=True)
+PY
 }
 
 pp_backup_restore() {
@@ -248,10 +349,17 @@ pp_backup_restore() {
   [[ -n "$file" ]] || { echo "That backup is not in the list." >&2; return 1; }
   file="$PP_ROOT/backups/$file"
   pp_backup_inside "$file" || { echo "Refusing a backup outside the backup directory." >&2; return 1; }
-  if pp_backup_sql_rejected "$file"; then
-    echo "Refusing this backup because it contains statements this restore will not run." >&2
-    return 1
-  fi
+  pp_load_env_file "$PP_ROOT/config/api.env" || return 1
+  case "${DATABASE_URL:-}:$file" in
+    sqlite:///*:*.db) ;;
+    mysql+pymysql://*:*.sql)
+      if pp_backup_sql_rejected "$file"; then
+        echo "Refusing this backup because it contains statements this restore will not run." >&2
+        return 1
+      fi
+      ;;
+    *) echo "The backup type does not match the configured database." >&2; return 1 ;;
+  esac
   state=0
   pp_backup_checksum_state "$file" || state=$?
   if [[ "$state" -eq 1 ]]; then
@@ -274,6 +382,11 @@ pp_backup_restore() {
   pp_backup_create || { echo "Restore stopped because the protective backup failed." >&2; return 1; }
   read -r -p "Type restore partnerconsole to replace the database: " phrase </dev/tty
   [[ "$phrase" == "restore partnerconsole" ]] || { echo "Restore cancelled." >&2; return 1; }
+  if [[ "$DATABASE_URL" == sqlite:///* ]]; then
+    pp_backup_restore_sqlite "$file" || return 1
+    echo "Restore finished. Start the application only after you have checked the data."
+    return 0
+  fi
   if ! pp_backup_trial_import "$file"; then
     echo "The trial import failed. The main database was not changed." >&2
     return 1

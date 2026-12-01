@@ -25,7 +25,7 @@ cleanup() {
   local result=$? log_file
   if [[ "$result" != 0 ]]; then
     ss -H -lntp '( sport = :8741 or sport = :3741 )' >&2 || true
-    for log_file in "$PP_ROOT/logs/api.log" "$PP_ROOT/logs/web.log"; do
+    for log_file in "$PP_ROOT/logs/api.log" "$PP_ROOT/logs/web.log" "$PP_ROOT/logs/partner-ban.log"; do
       if [[ -f "$log_file" ]]; then tail -n 12 "$log_file" >&2; fi
     done
     for identity in "$PP_ROOT/runtime/pids/"*.pid; do
@@ -40,7 +40,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$PP_ROOT"/{scripts,config,.next,backend/.venv/bin,node_modules/.bin}
 cp "$repo"/{partnerconsole,start,stop,restart,status,install}.sh "$PP_ROOT/"
-cp "$repo/scripts"/{common,backup,bootstrap,domain}.sh "$PP_ROOT/scripts/"
+cp "$repo/scripts"/{common,backup,bootstrap,domain,run-partner-ban-worker}.sh "$PP_ROOT/scripts/"
 chmod -R u=rwX,go=rX "$PP_ROOT"
 for folder in runtime logs backups data; do
   install -d -o ppv1 -m700 "$PP_ROOT/$folder"
@@ -89,20 +89,40 @@ FixtureServer(("127.0.0.1", 8741 if role == "api" else 3741), Handler).serve_for
 PY
 cat > "$PP_ROOT/backend/.venv/bin/python" <<'EOF'
 #!/bin/bash
-if [[ "$1" == -c ]]; then printf '%s\n' "$PWD/backend/.venv"; else exec python3 "$PWD/listener.py" api; fi
+if [[ "$1" == -c ]]; then
+  printf '%s\n' "$PWD/backend/.venv"
+elif [[ "$2" == app.partner_ban_worker ]]; then
+  exec python3 "$PWD/worker-fixture.py" "$4"
+else
+  exec python3 "$PWD/listener.py" api
+fi
 EOF
+cat > "$PP_ROOT/worker-fixture.py" <<'PY'
+from os import getpid
+from pathlib import Path
+from time import sleep
+import sys
+
+marker = Path(sys.argv[1])
+start = Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19]
+marker.touch(mode=0o600)
+marker.write_text(f'pid={getpid()}\nstarttime={start}\n')
+while True:
+    sleep(1)
+PY
 cat > "$PP_ROOT/node_modules/.bin/next" <<'EOF'
 #!/bin/bash
 exec python3 "$PWD/listener.py" web
 EOF
 chmod 755 "$PP_ROOT/listener.py" "$PP_ROOT/backend/.venv/bin/python" "$PP_ROOT/node_modules/.bin/next"
+chmod 644 "$PP_ROOT/worker-fixture.py"
 export PYTHONDONTWRITEBYTECODE=1
 # shellcheck disable=SC1091
 source "$PP_ROOT/scripts/common.sh"
 
 expect_state() {
   local result=0
-  app_running || result=$?
+  app_running "${3:-}" || result=$?
   [[ "$result" == "$1" ]] || fail "$2: expected state $1 but got $result"
   printf 'ok %s\n' "$2"
 }
@@ -117,7 +137,7 @@ single() {
   ' bash "$PP_ROOT" "$1"
   local port=8741
   [[ "$1" == api ]] || port=3741
-  curl -fsS --retry 12 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$port/" >/dev/null
+  command curl -fsS --retry 12 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$port/" >/dev/null
 }
 
 expect_state 1 'both services stopped'
@@ -133,8 +153,9 @@ runuser -u ppv1 -- env PATH="$work/slow-bin:$PATH" bash -c '
   pp_load_env_file config/api.env
   pp_launch_service api python3 "$PP_ROOT/listener.py" api
 ' bash "$PP_ROOT"
+# ShellCheck 0.9 still resolves the later domain curl fixture through `command`.
 # shellcheck disable=SC2218
-curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8741/ >/dev/null
+command curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8741/ >/dev/null
 expect_state 0 'identity is recorded after a delayed setsid'
 stop_app
 expect_state 1 'the delayed setsid launch stopped cleanly'
@@ -156,6 +177,17 @@ single web
 expect_state 0 'root recognizes Web only under ppv1'
 start_app
 expect_state 0 'root recognizes both services'
+worker_marker="$PP_ROOT/runtime/pids/partner-ban.ready"
+worker_pid="$(sed -n 's/^pid=//p' "$worker_marker")"
+[[ "$worker_pid" =~ ^[1-9][0-9]*$ ]] || fail 'missing worker PID'
+runuser -u ppv1 -- bash "$PP_ROOT/status.sh" | grep -Fx 'health: ok'
+kill -STOP "$worker_pid"
+worker_status=0
+worker_output="$(runuser -u ppv1 -- bash "$PP_ROOT/status.sh")" || worker_status=$?
+kill -CONT "$worker_pid"
+[[ "$worker_status" == 1 && "$worker_output" == *'health: degraded; partner blocking worker is not ready'* ]] ||
+  fail 'a live supervisor concealed a stopped worker'
+runuser -u ppv1 -- bash "$PP_ROOT/status.sh" | grep -Fx 'health: ok'
 
 api_identity="$PP_ROOT/runtime/pids/api.id"
 cp -p "$api_identity" "$work/identity"
@@ -190,7 +222,7 @@ echo 'ok Backup guards for running, unknown and stopped'
 ( cd "$PP_ROOT"; export CORS_ORIGINS=https://other.example.test; exec setsid python3 "$PP_ROOT/listener.py" api ) &
 foreign=$!
 # shellcheck disable=SC2218
-curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8741/api/health >/dev/null
+command curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8741/api/health >/dev/null
 expect_state 2 'unrecorded foreign listener'
 printf 'pid=%s\nstarttime=%s\nuid=%s\npgid=%s\n' "$foreign" "$(pp_stat_field "$foreign" 20)" "$(id -u)" "$foreign" > "$api_identity"
 printf '%s\n' "$foreign" > "$PP_ROOT/runtime/pids/api.pid"
@@ -202,7 +234,7 @@ kill "$foreign"; wait "$foreign" || true; foreign=''
 pp_clear_service_identity api
 
 # Exercise the actual Update entry point using a verified-tree fixture and
-# real restart. Installation/SQL/package work is outside this process test.
+# real stop and start. Installation/SQL/package work is outside this process test.
 fetch_release_package() {
   local incoming="$APP_ROOT/.release/incoming"
   mkdir -p "$incoming/scripts"
@@ -212,7 +244,14 @@ release_already_current() { return 1; }
 reject_local_changes() { :; }
 ensure_user() { :; }
 install_deps() { :; }
+run_root_script() {
+  [[ "$1" == "$PP_ROOT/scripts/backup.sh" && "$2" == create ]] || fail 'Update did not request a backup'
+  expect_state 1 'Update stopped the workers before backup' "$PP_ROOT/.release/incoming/scripts/common.sh"
+  echo backup >> "$work/update-events"
+}
 deploy_fetched() {
+  [[ "$2" == upgrade ]] || fail 'Update did not request a database migration'
+  [[ "$(tail -n 1 "$work/update-events")" == backup ]] || fail 'Update reached deployment without a backup'
   echo deploy >> "$work/update-events"
   cp "$PP_ROOT/.release/incoming/scripts/common.sh" "$PP_ROOT/scripts/common.sh"
 }
@@ -233,7 +272,7 @@ if [[ -n "$baseline_common" ]]; then cp "$baseline_common" "$PP_ROOT/scripts/com
 update_app
 pp_load_service_identity api
 [[ "$PP_ID_PID" != "$old" ]] || fail 'running Update did not restart the API'
-cors_status="$(curl -fsS -o /dev/null -w '%{http_code}' -X OPTIONS -H 'Origin: https://console.example.test' http://127.0.0.1:8741/api/admin/auth/login)"
+cors_status="$(command curl -fsS -o /dev/null -w '%{http_code}' -X OPTIONS -H 'Origin: https://console.example.test' http://127.0.0.1:8741/api/admin/auth/login)"
 [[ "$cors_status" == 200 ]] || fail 'new environment did not reach the API'
 expect_state 0 'Update restarted the real processes with the new environment'
 

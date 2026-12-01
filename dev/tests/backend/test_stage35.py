@@ -9,13 +9,14 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
+from partner_ban_fixtures import drive_partner_ban, set_partner_ban, worker_clock
 from app.core.database import Base, make_engine
 from app.core.errors import AppError, V2BoardError
-from app.models import PanelOperation, Partner, Subscription, WalletLedger
+from app.models import PanelOperation, Partner, PartnerBanTarget, Subscription, WalletLedger
 from app.services import money_sync as sync
-from app.services.partner_ban import drive_partner_ban
+from app.services.partner_ban import accept
 from app.services.subscriptions import (
-    Actor, create_subscription, increase_subscription, reset_traffic, set_partner_ban, set_subscription_ban,
+    Actor, create_subscription, increase_subscription, reset_traffic, set_subscription_ban,
 )
 from test_billing import NOW, GB, PanelSim, gateway, jalali, seed
 
@@ -23,7 +24,7 @@ from test_billing import NOW, GB, PanelSim, gateway, jalali, seed
 @pytest.fixture
 def setup(tmp_path):
     path = tmp_path / "stage35.db"
-    engine = make_engine(f"sqlite:///{path.as_posix()}")
+    engine = make_engine(f"sqlite:///{path.as_posix()}", sqlite_write=True)
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     sim = PanelSim()
@@ -87,7 +88,7 @@ def test_reset_all_panel_calls_release_sqlite_lock(setup, expire):
 
 
 @pytest.mark.parametrize("failure", ["timeout_before", "timeout_after", "panel_error", "crash"])
-def test_batch_failure_is_durable_and_reconcile_finishes(setup, failure):
+def test_batch_failure_preserves_finished_targets_and_reconciles_same_job(setup, failure, monkeypatch):
     sessions, sim, pid, ids, balance, path = setup
     calls = []
     fail = [True]
@@ -124,21 +125,23 @@ def test_batch_failure_is_durable_and_reconcile_finishes(setup, failure):
         probe_write(path)
         return Broken()
 
+    advance = worker_clock(monkeypatch)
     with sessions() as db:
-        with pytest.raises(SystemExit if failure == "crash" else AppError):
-            set_partner_ban(db, partner_id=pid, banned=True,
-                            actor=Actor("admin", 1), gateway_factory=factory)
-        db.rollback()
+        accepted = accept(db, partner_id=pid, banned=True, actor=Actor("admin", 1))
+        assert accepted["job"]["state"] == "discovering" and not calls
+        if failure == "crash":
+            with pytest.raises(SystemExit):
+                drive_partner_ban(db, factory)
+        else:
+            drive_partner_ban(db, factory)
     with sessions() as db:
         op = db.scalar(select(PanelOperation).where(PanelOperation.kind == "partner_ban"))
         assert op.status == "pending"
-        assert db.get(Partner, pid).banned
+        assert not db.get(Partner, pid).banned
         assert db.get(Subscription, ids[0]).blocked_by_partner_ban
         assert not db.get(Subscription, ids[1]).blocked_by_partner_ban
-        assert json.loads(op.payload)["targets"][0]["done"]
-        if failure == "crash":
-            op.lease_until = 0
-            db.commit()
+        assert "targets" not in json.loads(op.payload)
+        assert db.get(PartnerBanTarget, (op.id, ids[0])).state == "applied"
         with pytest.raises(AppError, match="ناتمام"):
             set_partner_ban(db, partner_id=pid, banned=False,
                             actor=Actor("admin", 1), gateway_factory=factory)
@@ -148,14 +151,20 @@ def test_batch_failure_is_durable_and_reconcile_finishes(setup, failure):
                                  actor=Actor("admin", 1), gateway=gateway(sim))
         db.rollback()
         fail[0] = False
-        assert sync.reconcile_pending(db, factory) == 1
+        assert sync.reconcile_pending(db, factory) == 0
+        advance(120)
+        drive_partner_ban(db, factory)
         assert db.get(Partner, pid).balance_toman == balance
-        assert db.scalar(select(PanelOperation).where(PanelOperation.kind == "partner_ban")).status == "completed"
-        assert all(db.get(Subscription, sid).blocked_by_partner_ban for sid in ids)
+        ambiguous = failure in ("crash", "timeout_after")
+        assert db.scalar(select(PanelOperation).where(PanelOperation.kind == "partner_ban")).status == (
+            "attention" if ambiguous else "completed"
+        )
+        assert db.get(Subscription, ids[1]).blocked_by_partner_ban is not ambiguous
+        assert calls.count(2) == (1 if ambiguous else 2)
         assert calls.count(1) == 1  # completed targets are not replayed
 
 
-def test_unban_failure_keeps_login_disabled_and_manual_ban(setup):
+def test_unban_failure_preserves_access_and_manual_ban(setup, monkeypatch):
     sessions, sim, pid, ids, balance, path = setup
     with sessions() as db:
         sub = db.get(Subscription, ids[1])
@@ -165,13 +174,13 @@ def test_unban_failure_keeps_login_disabled_and_manual_ban(setup):
         factory = lambda panel: gateway(sim)
         set_partner_ban(db, partner_id=pid, banned=True, actor=Actor("admin", 1), gateway_factory=factory)
         sim.fail_update = True
-        with pytest.raises(AppError):
-            set_partner_ban(db, partner_id=pid, banned=False, actor=Actor("admin", 1), gateway_factory=factory)
-        db.rollback()
-        assert db.get(Partner, pid).banned
+        advance = worker_clock(monkeypatch)
+        set_partner_ban(db, partner_id=pid, banned=False, actor=Actor("admin", 1), gateway_factory=factory)
+        assert not db.get(Partner, pid).banned
         assert db.get(Subscription, ids[0]).blocked_by_partner_ban
         sim.fail_update = False
-        assert sync.reconcile_pending(db, factory) == 1
+        advance(120)
+        drive_partner_ban(db, factory)
         assert not db.get(Partner, pid).banned
         assert not db.get(Subscription, ids[0]).banned
         assert db.get(Subscription, ids[1]).banned
@@ -179,7 +188,7 @@ def test_unban_failure_keeps_login_disabled_and_manual_ban(setup):
         assert sim.users[2]["banned"] == 1
 
 
-def test_concurrent_batch_rejects_duplicate_and_opposite_requests(setup):
+def test_concurrent_batch_deduplicates_same_direction_and_rejects_opposite(setup):
     sessions, sim, pid, ids, balance, path = setup
     entered, release = threading.Event(), threading.Event()
     errors = []
@@ -188,19 +197,21 @@ def test_concurrent_batch_rejects_duplicate_and_opposite_requests(setup):
         def __init__(self):
             self.inner = gateway(sim)
 
-        def get_plan(self, plan_id):
+        def get_user_info(self, user_id):
             entered.set()
             assert release.wait(5)
-            return self.inner.get_plan(plan_id)
+            return self.inner.get_user_info(user_id)
 
         def __getattr__(self, name):
             return getattr(self.inner, name)
 
+    with sessions() as db:
+        accepted = accept(db, partner_id=pid, banned=True, actor=Actor("admin", 1))
+
     def run():
         with sessions() as db:
             try:
-                set_partner_ban(db, partner_id=pid, banned=True, actor=Actor("admin", 1),
-                                gateway_factory=lambda panel: Slow())
+                drive_partner_ban(db, lambda panel: Slow())
             except BaseException as exc:
                 errors.append(exc)
 
@@ -209,10 +220,10 @@ def test_concurrent_batch_rejects_duplicate_and_opposite_requests(setup):
     try:
         assert entered.wait(5)
         probe_write(path)
-        for banned in (True, False):
-            with sessions() as db, pytest.raises(AppError):
-                set_partner_ban(db, partner_id=pid, banned=banned, actor=Actor("admin", 1),
-                                gateway_factory=lambda panel: gateway(sim))
+        with sessions() as db:
+            assert accept(db, partner_id=pid, banned=True, actor=Actor("admin", 1))["job_id"] == accepted["job_id"]
+        with sessions() as db, pytest.raises(AppError):
+            accept(db, partner_id=pid, banned=False, actor=Actor("admin", 1))
         with sessions() as db:
             assert sync.reconcile_pending(db, lambda panel: gateway(sim)) == 0
     finally:

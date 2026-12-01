@@ -44,7 +44,12 @@ def test_migration_engine_is_disposed_even_on_failure(monkeypatch, failure):
         begin_transaction=transaction,
         run_migrations=lambda: checkpoint('migrate'),
     )
-    monkeypatch.setattr(database, 'make_engine', lambda url: engine)
+    def migration_engine(url, *, sqlite_write):
+        # Alembic obtains SQLite's write reservation before a migration reads.
+        assert sqlite_write is True
+        return engine
+
+    monkeypatch.setattr(database, 'make_engine', migration_engine)
     monkeypatch.setattr(alembic, 'context', context)
     path = BACKEND / 'alembic' / 'env.py'
     if failure:
@@ -84,11 +89,18 @@ def test_mysql_migration_indexes_match_model_indexes(monkeypatch):
 
 
 def test_mysql_full_downgrade_compiles_with_matching_index_names(monkeypatch):
-    sql = mysql_script(monkeypatch, 'head:base', downgrade=True)
+    sql = mysql_script(monkeypatch, '0009_account_notices:base', downgrade=True)
     assert 'DROP INDEX uq_panel_op_pending_create_mysql ON panel_operations' in sql
     assert 'DROP INDEX uq_panel_op_pending_sub_mysql ON panel_operations' in sql
     assert 'DROP TABLE login_throttles' in sql and 'DROP TABLE revoked_tokens' in sql
     assert sql.index('DROP TABLE panel_operations') < sql.index('DROP TABLE subscriptions')
+
+
+def test_mysql_offline_downgrade_requires_job_history_verification(monkeypatch):
+    with pytest.raises(RuntimeError, match="Offline downgrade cannot verify"):
+        mysql_script(monkeypatch, '0012_presence_cache:0009_account_notices', downgrade=True)
+    with pytest.raises(RuntimeError, match="Older workers"):
+        mysql_script(monkeypatch, 'head:0012_presence_cache', downgrade=True)
 
 
 def test_mysql_revision_four_to_head_only_adds_security_state(monkeypatch):

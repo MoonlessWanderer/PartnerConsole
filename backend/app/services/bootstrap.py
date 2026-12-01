@@ -11,7 +11,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
-from app.core.database import SessionLocal, engine
+from app.core.database import SessionLocal, write_engine as engine
 from app.core.security import hash_password, verify_password
 from app.models import AdminUser
 
@@ -88,7 +88,7 @@ def require_database_ready() -> None:
         raise RuntimeError("Database readiness check failed; verify connectivity and schema") from None
 
 
-def initialize_database() -> None:
+def initialize_database(*, existing_admin: bool = False) -> None:
     """Run migrations and seed in one serialized maintenance invocation."""
     settings.validate_security()
     _require_explicit_database()
@@ -108,11 +108,16 @@ def initialize_database() -> None:
                 if not locked:
                     raise RuntimeError("Another database bootstrap is running or the MySQL lock is unavailable")
                 connection.commit()
-            # The SQLite engine uses BEGIN IMMEDIATE to serialize peer
+            # The SQLite writer uses BEGIN IMMEDIATE to serialize peer
             # invocations before either one inspects the Alembic revision.
             with connection.begin():
+                if existing_admin:
+                    with SessionLocal(bind=connection) as db:
+                        if not _has_valid_admin(db):
+                            raise RuntimeError("Update requires an existing administrator")
                 upgrade_database(connection)
-                seed_admin(connection)
+                if not existing_admin:
+                    seed_admin(connection)
         finally:
             if locked and not connection.invalidated:
                 try:

@@ -14,17 +14,40 @@ const panel = "http://127.0.0.1:18788";
 const password = crypto.randomBytes(24).toString("base64url");
 const route = "/api/partner/subscriptions";
 const purchasePage = "/partner/subscriptions/new";
+const { chooseOrderDays } = require("../frontend/calendar-fixture.cjs");
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 
-async function json(base, endpoint, { body, token, method = body === undefined ? "GET" : "POST" } = {}) {
-  const res = await fetch(base + endpoint, {
+async function request(base, endpoint, { body, token, method = body === undefined ? "GET" : "POST" } = {}) {
+  return fetch(base + endpoint, {
     method,
     headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(body && { "Content-Type": "application/json" }) },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(10000),
   });
+}
+
+async function json(base, endpoint, options = {}) {
+  const res = await request(base, endpoint, options);
   assert.equal(res.status, 200, `${endpoint} returned ${res.status}`);
   return res.json();
+}
+
+async function signIn(page, username) {
+  await page.goto(origin);
+  const form = page.locator("form");
+  await page.waitForFunction(() => Object.keys(document.querySelector("form") || {}).some(key => key.startsWith("__react")));
+  await form.locator("input").nth(0).fill(username);
+  await form.locator("input").nth(1).fill(password);
+  assert.equal((await post(page, "/api/partner/auth/login", () => button(form, "ورود").click())).status(), 200);
+  await page.waitForURL(origin + "/partner");
+  return page.evaluate(() => localStorage.getItem("pp_token"));
+}
+
+async function isolatedContext(browser) {
+  const context = await browser.newContext();
+  await context.route("**/*", requestRoute => [origin, api].includes(new URL(requestRoute.request().url()).origin)
+    ? requestRoute.continue() : requestRoute.abort());
+  return context;
 }
 
 async function reviewPurchase(page, username, productId) {
@@ -34,11 +57,14 @@ async function reviewPurchase(page, username, productId) {
   await product.selectOption(String(productId));
   await page.getByRole("textbox", { name: /^نام کاربری(?: \(a-z، عدد، _\))?$/u }).fill(username);
   await page.getByLabel("حجم (گیگ)", { exact: true }).fill("2");
-  return review(page, page, /^\+?۳۱ روز$/u);
+  const legacyShortcut = button(page, /^\+?۳۱ روز$/u);
+  return review(page, await legacyShortcut.isVisible()
+    ? () => legacyShortcut.click()
+    : () => chooseOrderDays(page, 31));
 }
 
-async function review(page, scope, label) {
-  const response = await post(page, route + "/quote", () => button(scope, label).click());
+async function review(page, action) {
+  const response = await post(page, route + "/quote", action);
   assert.equal(response.status(), 200);
   const quote = await response.json();
   const amount = page.getByText(/^مبلغ:/).or(
@@ -63,7 +89,7 @@ async function verify() {
   const adminLogin = () => json(api, "/api/admin/auth/login", {
     body: { username: process.env.PC_FIXTURE_ADMIN, password: process.env.PC_FIXTURE_PASSWORD },
   });
-  const { access_token: adminToken } = await adminLogin();
+  let { access_token: adminToken } = await adminLogin();
   const admin = (endpoint, body) => json(api, "/api/admin/" + endpoint, { token: adminToken, body });
   for (let attempt = 0; ; attempt++) {
     try { await json(panel, "/_lab/health"); break; }
@@ -82,21 +108,16 @@ async function verify() {
 
   const browser = await chromium.launch({ executablePath, headless: true });
   try {
-    const context = await browser.newContext();
-    await context.route("**/*", route => [origin, api].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort());
-    const purchase = await context.newPage();
+    const context = await isolatedContext(browser);
+    let purchase = await context.newPage();
     const assets = new Set();
-    purchase.on("response", response => {
+    const trackAssets = response => {
       if (response.ok() && response.url().startsWith(origin + "/_next/static/")) assets.add(response.request().resourceType());
-    });
-    await purchase.goto(origin);
-    const form = purchase.locator("form");
-    await purchase.waitForFunction(() => Object.keys(document.querySelector("form") || {}).some(key => key.startsWith("__react")));
-    await form.locator("input").nth(0).fill(username);
-    await form.locator("input").nth(1).fill(password);
-    assert.equal((await post(purchase, "/api/partner/auth/login", () => button(form, "ورود").click())).status(), 200);
-    await purchase.waitForURL(origin + "/partner");
-    const token = await purchase.evaluate(() => localStorage.getItem("pp_token"));
+    };
+    purchase.on("response", trackAssets);
+    let token = await signIn(purchase, username);
+    const legacyPurchaseToken = token;
+    const legacyAdminToken = adminToken;
     const mine = (endpoint) => json(api, "/api/partner/" + endpoint, { token });
     const snapshot = async () => {
       const counters = await json(panel, "/_lab/consent-writes");
@@ -117,12 +138,16 @@ async function verify() {
     const sub = await retained.json();
     await purchase.waitForURL(origin + "/partner/subscriptions/" + sub.id);
     await json(panel, `/_lab/users/${sub.v2_user_id}/traffic`, { body: { u: 1073741824, d: 0 } });
-    const reset = await context.newPage();
+    // Independent browser storage preserves both real old-version approvals;
+    // rejecting one old session must not clear the other tab's credentials.
+    const resetContext = await isolatedContext(browser);
+    let reset = await resetContext.newPage();
+    const legacyResetToken = await signIn(reset, username);
     await reset.goto(origin + "/partner/subscriptions/" + sub.id);
     const dialog = reset.getByRole("dialog");
     const resetRoute = route + `/${sub.id}/reset-traffic`;
     const submitReset = () => post(reset, resetRoute, () => button(dialog, "تأیید").click());
-    const oldReset = await review(reset, reset, "ریست ترافیک");
+    const oldReset = await review(reset, () => button(reset, "ریست ترافیک").click());
     const oldPurchase = await reviewPurchase(purchase, "fixture_after_update", product.id);
     assert.ok(oldReset.consent_token && oldPurchase.consent_token);
     assert.equal(oldPurchase.toman, 5100);
@@ -134,24 +159,53 @@ async function verify() {
       assert.ok(attempt < 1200, "installer Update did not finish");
       await sleep(1000);
     }
-    assert.ok((await adminLogin()).access_token, "installed administrator credentials did not survive Update");
+    // The migration has no fabricated historical session rows. All previous-
+    // version JWTs must require one fresh login, without affecting the ledger.
+    for (const [role, legacyToken] of [["admin", legacyAdminToken], ["partner", legacyPurchaseToken], ["partner", legacyResetToken]]) {
+      assert.equal((await request(api, `/api/${role}/me`, { token: legacyToken })).status, 401,
+        "a previous-version browser session survived the durable-session transition");
+    }
+    ({ access_token: adminToken } = await adminLogin());
+    assert.ok(adminToken, "installed administrator credentials did not survive Update");
+    const freshContext = await isolatedContext(browser);
+    const freshPurchase = await freshContext.newPage();
+    freshPurchase.on("response", trackAssets);
+    token = await signIn(freshPurchase, username);
+    assert.ok(token && token !== legacyPurchaseToken, "fresh login did not issue a new session");
     assert.deepEqual(await snapshot(), beforeUpgrade, "upgrade changed the browser account's financial state");
-    // Change the fixture rate so the quotes signed by v1.0.9 are stale.
-    await json(api, "/api/admin/products/" + product.id, {
-      token: adminToken, method: "PUT",
-      body: { name: product.name, email_domain: product.email_domain, price_per_gb: 1100, price_per_day: 100, active: true },
-    });
-    const before = await snapshot();
+
+    const oldApprovals = [];
     for (const submitOld of [submit, submitReset]) {
       const response = await submitOld();
-      assert.equal(response.status(), 409);
-      assert.equal((await response.json()).code, "financial_consent");
-      assert.deepEqual(await snapshot(), before, "a rejected old tab changed financial state");
+      assert.equal(response.status(), 401);
+      oldApprovals.push({ endpoint: new URL(response.url()).pathname, body: response.request().postDataJSON() });
+      assert.deepEqual(await snapshot(), beforeUpgrade, "a rejected old tab changed financial state");
     }
-    console.log("Old Chromium tabs rejected for purchase and reset with no financial or upstream changes.");
+    // Re-authentication alone must not reactivate a previous approval. The
+    // same bodies are deliberately checked in this isolated regression only.
+    for (const approval of oldApprovals) {
+      const response = await request(api, approval.endpoint, { token, body: approval.body });
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).code, "financial_consent");
+      assert.deepEqual(await snapshot(), beforeUpgrade, "old approval changed state under the new session");
+    }
+    console.log("Legacy Chromium sessions and approvals rejected; fresh sign-in preserved all financial and upstream state.");
+
+    // Only the intended rate changes, using the version returned by GET.
+    const storedProduct = await admin("products/" + product.id);
+    assert.ok(Number.isInteger(storedProduct.version) && storedProduct.version >= 1);
+    await json(api, "/api/admin/products/" + product.id, {
+      token: adminToken, method: "PATCH",
+      body: { version: storedProduct.version, price_per_gb: 1100 },
+    });
+    const changedProduct = await admin("products/" + product.id);
+    assert.equal(changedProduct.price_per_gb, 1100);
+    assert.equal(changedProduct.price_per_day, storedProduct.price_per_day);
+    assert.deepEqual(await snapshot(), beforeUpgrade, "the rate edit changed financial or upstream state");
+    const before = await snapshot();
 
     assets.clear();
-    await purchase.reload();
+    purchase = freshPurchase;
     const newPurchase = await reviewPurchase(purchase, "fixture_after_update", product.id);
     assert.ok(newPurchase.consent_token);
     assert.equal(newPurchase.toman, 5300);
@@ -178,9 +232,10 @@ async function verify() {
     assert.ok(purchased.subscriptions.some(([id, name]) => id === created.id && name === "fixture_after_update"));
     assert.ok(assets.has("script") && assets.has("stylesheet"), "production JavaScript or CSS missing");
 
-    await reset.reload();
-    await button(reset.getByRole("navigation", { name: "بخش‌های اشتراک" }), "مدیریت").click();
-    const newReset = await review(reset, reset, "ریست ترافیک");
+    reset = await freshContext.newPage();
+    await reset.goto(origin + "/partner/subscriptions/" + sub.id);
+    await reset.getByRole("tab", { name: "مدیریت", exact: true }).click();
+    const newReset = await review(reset, () => button(reset, "ریست ترافیک").click());
     assert.ok(newReset.consent_token);
     assert.equal(newReset.toman, 1100);
     const newResetResponse = await post(reset, resetRoute, () => button(reset, "تأیید ریست ترافیک").click());
@@ -189,7 +244,7 @@ async function verify() {
     assert.equal(purchased.wallet - settled.wallet, newReset.toman);
     assert.equal(settled.ledger.length, purchased.ledger.length + 1);
     assert.equal(settled.writes, purchased.writes + 1);
-    console.log("Refreshed Chromium tabs loaded the new bundles and completed signed purchase and reset at the quoted amounts.");
+    console.log("Fresh Chromium sessions loaded the new bundles and completed signed purchase and reset at the quoted amounts.");
     fs.writeFileSync(path.join(work, "complete"), "");
   } finally {
     await browser.close();

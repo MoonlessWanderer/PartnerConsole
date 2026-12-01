@@ -3,15 +3,17 @@
 import { DraftLeaveWarning } from "@/components/DraftLeaveWarning";
 
 import { PageHead, Facts, WalletDebit } from "@/components/Design";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
-import { JalaliDateField } from "@/components/JalaliDateField";
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { JalaliDateField, useCalendarDisclosure } from "@/components/JalaliDateField";
 import { PurchaseWalletBreakdown } from "@/components/PurchaseWalletBreakdown";
-import { Banner } from "@/components/ui";
+import { FinancialValue, usePreferences } from "@/components/Preferences";
+import { Skeleton, Banner, NumericInput, numericInputError } from "@/components/ui";
 import styles from "@/components/SubscriptionPurchase.module.css";
 import { api, ApiError, sessionToken } from "@/lib/api";
 import { formatDate, formatDays, formatGb, formatToman } from "@/lib/format";
 import { addJalaliDays, parseJalali, todayJalali } from "@/lib/jalali";
+import { presetIssue, type Preset } from "@/lib/management";
 import type { Product, Quote } from "@/lib/types";
 
 type PurchaseQuote = Quote & { gb_cost_toman: number; days_cost_toman: number };
@@ -20,13 +22,24 @@ const usernamePattern = "[A-Za-z0-9_]{3,32}";
 const validUsername = new RegExp(`^${usernamePattern}$`);
 const initialTrafficGb = "10";
 
+function presetFields(preset: Preset, today: string) {
+  return { traffic_cap_gb: preset.traffic_cap_gb, end_date: addJalaliDays(today, preset.days) };
+}
+
 export default function NewSubscriptionPage() {
+  return <Suspense fallback={<Skeleton/>}><NewSubscriptionForm/></Suspense>;
+}
+function NewSubscriptionForm() {
   const router = useRouter();
+  const query = useSearchParams();
+  const requestedProduct = query.get("product");
+  const requestedPreset = query.get("preset");
+  const {privacy,setPrivacy} = usePreferences();
   const [reviewSession] = useState(sessionToken);
-  const [today] = useState(todayJalali);
+  const today = todayJalali();
   const [products, setProducts] = useState<Product[] | null>(null);
   const [draft, setDraft] = useState({ product_id: 0, username: "", traffic_cap_gb: initialTrafficGb, end_date: "", note: "" });
-  const [calendarOpen, setCalendarOpen] = useState(false);
+  const { open: calendarOpen, calendarId, triggerProps, close: closeCalendar } = useCalendarDisclosure<"end">("purchase-calendar");
   const [reviewOpen, setReviewOpen] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const [quoteVersion, setQuoteVersion] = useState(0);
@@ -35,16 +48,14 @@ export default function NewSubscriptionPage() {
   const [followUp, setFollowUp] = useState("");
   const [pending, setPending] = useState(false);
   const submitting = useRef(false);
-  const dateControl = useRef<HTMLButtonElement>(null);
 
   const request = useMemo(() => ({ draft, version: quoteVersion }), [draft, quoteVersion]);
   const [review, setReview] = useState<{ request: typeof request; quote?: PurchaseQuote; error?: string } | null>(null);
   const quote = review?.request === request ? review.quote : undefined;
   const quoteError = review?.request === request ? review.error : undefined;
   const product = products?.find((item) => item.id === draft.product_id);
-  const volume = Number(draft.traffic_cap_gb);
-  const canQuote = !!product && validUsername.test(draft.username) && Number.isInteger(volume) &&
-    volume >= 1 && volume <= 1_000_000 && !!parseJalali(draft.end_date) && draft.end_date > today;
+  const presets = (product?.presets ?? []).filter(preset => preset.active).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+  const canQuote = !!product && validUsername.test(draft.username) && !numericInputError(draft.traffic_cap_gb,{min:1,max:1_000_000,step:"0.000001",required:true}) && !!parseJalali(draft.end_date) && draft.end_date > today;
   const inputsLocked = pending || Boolean(followUp);
   const dirty = Boolean(draft.username || draft.note || draft.end_date) ||
     draft.traffic_cap_gb !== initialTrafficGb || draft.product_id !== (products?.[0]?.id ?? 0);
@@ -56,14 +67,27 @@ export default function NewSubscriptionPage() {
     let current = true;
     api<{ items: Product[] }>("/partner/products", { reviewSession }).then((data) => {
       if (!current) return;
-      const active = data.items.filter((item) => item.active);
+      const active = data.items.filter((item) => item.can_create ?? item.active);
       setProducts(active);
-      if (active[0]) setDraft((old) => ({ ...old, product_id: active[0].id }));
+      const chosen = active.find(item => String(item.id) === requestedProduct) ?? active[0];
+      const unavailableProduct = requestedProduct !== null && String(chosen?.id) !== requestedProduct;
+      const preset = unavailableProduct ? undefined : chosen?.presets?.find(item => item.active && String(item.id) === requestedPreset);
+      const issue = chosen && preset ? presetIssue(chosen, preset) : "الگوی انتخاب‌شده برای این محصول در دسترس نیست.";
+      const fields = preset && !issue ? presetFields(preset, todayJalali()) : {};
+      if (chosen) {
+        setDraft(old => ({
+          ...old,
+          product_id: chosen.id,
+          ...fields,
+        }));
+      }
+      if (unavailableProduct) setError("محصول انتخاب‌شده اکنون برای ساخت مجاز نیست.");
+      else if (requestedPreset && issue) setError(issue);
     }).catch((err) => {
       if (current) setError(err.message);
     });
     return () => { current = false; };
-  }, [reviewSession]);
+  }, [reviewSession, requestedProduct, requestedPreset]);
 
   useEffect(() => {
     if (!canQuote) return;
@@ -96,14 +120,18 @@ export default function NewSubscriptionPage() {
     setReprice("");
   }
 
-  function chooseEnd(value: string) {
-    change("end_date", value);
-    setCalendarOpen(false);
+  function choosePreset(preset: Preset) {
+    const fields = presetFields(preset, todayJalali());
+    setDraft(old => ({ ...old, ...fields }));
+    setError("");
+    setReprice("");
+    setReview(null);
+    closeCalendar(false);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if ((!reviewOpen && window.matchMedia("(max-width: 680px)").matches) || submitting.current || !quote?.affordable || !quote.consent_token || sessionToken() !== reviewSession) return;
+    if (privacy || (!reviewOpen && window.matchMedia("(max-width: 680px)").matches) || submitting.current || !quote?.affordable || !quote.consent_token || sessionToken() !== reviewSession) return;
     submitting.current = true;
     setPending(true);
     setError("");
@@ -138,7 +166,7 @@ export default function NewSubscriptionPage() {
       <form className={styles.layout} data-review={reviewOpen} onSubmit={submit}>
         <section className={styles.card+" pc-purchase-fields"} aria-labelledby="purchase-fields" hidden={reviewOpen}>
           <h2 id="purchase-fields">مشخصات اشتراک</h2>
-          {products === null && !error && <p className={styles.empty} role="status">در حال بارگیری محصولات…</p>}
+          {products === null && !error && <Skeleton label="در حال بارگیری محصولات…" lines={2}/>}
           {products?.length === 0 && <p className={styles.empty}>محصول فعالی برای ساخت اشتراک وجود ندارد.</p>}
           <fieldset className={styles.fieldset} disabled={inputsLocked || !products?.length}>
             <div className={styles.field}>
@@ -146,17 +174,34 @@ export default function NewSubscriptionPage() {
               <select id="purchase-product" value={draft.product_id} onChange={(event) => change("product_id", Number(event.target.value))}>
                 {products?.map((item) => (
                   <option key={item.id} value={item.id}>
-                    {item.name} — اعتبار {formatGb(item.credit_gb)} / {item.credit_days == null ? "—" : formatDays(item.credit_days)}
+                    {item.name}{privacy?"":` — اعتبار ${formatGb(item.credit_gb)} / ${item.credit_days == null ? "—" : formatDays(item.credit_days)}`}
                   </option>
                 ))}
               </select>
             </div>
             {product && <dl className={styles.productFacts} aria-label="نرخ و اعتبار محصول">
-              <div><dt>نرخ هر گیگ</dt><dd>{formatToman(product.price_per_gb)}</dd></div>
-              <div><dt>نرخ هر روز</dt><dd>{formatToman(product.price_per_day)}</dd></div>
-              <div><dt>اعتبار حجم</dt><dd>{formatGb(product.credit_gb)}</dd></div>
-              <div><dt>اعتبار روز</dt><dd>{product.credit_days == null ? "—" : formatDays(product.credit_days)}</dd></div>
+              <div><dt>نرخ هر گیگ</dt><dd>{<FinancialValue>{formatToman(product.price_per_gb)}</FinancialValue>}</dd></div>
+              <div><dt>نرخ هر روز</dt><dd>{<FinancialValue>{formatToman(product.price_per_day)}</FinancialValue>}</dd></div>
+              <div><dt>اعتبار حجم</dt><dd>{<FinancialValue>{formatGb(product.credit_gb)}</FinancialValue>}</dd></div>
+              <div><dt>اعتبار روز</dt><dd>{<FinancialValue>{product.credit_days == null ? "—" : formatDays(product.credit_days)}</FinancialValue>}</dd></div>
             </dl>}
+            {product && (product.min_order_gb!=null||product.max_order_gb!=null||product.min_order_days!=null||product.max_order_days!=null)&&<p className="pc-quiet">حدود سفارش: {product.min_order_gb!=null?`حداقل ${formatGb(product.min_order_gb)}`:"بدون حداقل تجاری"} · {product.max_order_gb!=null?`حداکثر ${formatGb(product.max_order_gb)}`:"بدون حداکثر تجاری حجم"} · {product.min_order_days!=null?`حداقل ${formatDays(product.min_order_days)}`:""} {product.max_order_days!=null?`حداکثر ${formatDays(product.max_order_days)}`:""}</p>}
+            {product && presets.length > 0 && <div className={styles.field}>
+              <span className={styles.fieldLabel} id="purchase-presets">الگوهای سفارش مدیر</span>
+              <div className="flex flex-wrap gap-2" role="group" aria-labelledby="purchase-presets">
+                {presets.map(preset => {
+                  const issue = presetIssue(product, preset);
+                  const reasonId = `purchase-preset-reason-${preset.id}`;
+                  return <div key={preset.id} className="grid gap-1">
+                    <button type="button" className="pc-button pc-button-outline" disabled={!!issue}
+                      aria-describedby={issue ? reasonId : undefined} onClick={() => choosePreset(preset)}>
+                      {preset.title} · {formatGb(preset.traffic_cap_gb)} · {formatDays(preset.days)}
+                    </button>
+                    {issue && <span id={reasonId} className="pc-quiet">{issue}</span>}
+                  </div>;
+                })}
+              </div>
+            </div>}
             <div className={styles.fieldsRow}>
               <div className={styles.field}>
                 <label htmlFor="purchase-username">نام کاربری</label>
@@ -166,32 +211,25 @@ export default function NewSubscriptionPage() {
               </div>
               <div className={styles.field}>
                 <label htmlFor="purchase-volume">حجم (گیگ)</label>
-                <input id="purchase-volume" type="number" min={1} max={1_000_000} step={1} required
+                <NumericInput id="purchase-volume" min={1} max={1_000_000} step="0.000001" required
                   value={draft.traffic_cap_gb} onChange={(event) => change("traffic_cap_gb", event.target.value)} />
               </div>
             </div>
             <p className={styles.hint} id="purchase-username-hint">۳ تا ۳۲ نویسه از حروف انگلیسی، عدد یا زیرخط</p>
             <div className={styles.field}>
               <div className={styles.fieldLabel} id="purchase-expiry">تاریخ پایان شمسی</div>
-              <div className={styles.dateActions}>
-                <button type="button" ref={dateControl} className={styles.dateToggle} onClick={() => setCalendarOpen(!calendarOpen)}
-                  aria-controls="purchase-calendar" aria-expanded={calendarOpen}>
+              <div>
+                <button type="button" className={styles.dateToggle} {...triggerProps("end")}>
                   <svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4">
                     <rect x="3" y="5" width="14" height="12" rx="2" />
                     <path strokeLinecap="round" d="M3 9h14M7 3v4m6-4v4" />
                   </svg>
                   {draft.end_date ? <bdi dir="ltr">{formatDate(draft.end_date)}</bdi> : "انتخاب تاریخ"}
                 </button>
-                <div className={styles.terms} role="group" aria-label="مدت‌های پیشنهادی">
-                  {[31, 62, 93].map((days) => {
-                    const last = addJalaliDays(today, days);
-                    return <button type="button" key={days} aria-pressed={draft.end_date === last} onClick={() => chooseEnd(last)}>{formatDays(days)}</button>;
-                  })}
-                </div>
               </div>
-              <div id="purchase-calendar" hidden={!calendarOpen} role="group" aria-labelledby="purchase-expiry">
-                {calendarOpen && <JalaliDateField value={draft.end_date} minExclusive={today}
-                  onChange={(value) => { chooseEnd(value); dateControl.current?.focus(); }} />}
+              <div id={calendarId} hidden={!calendarOpen} role="group" aria-labelledby="purchase-expiry">
+                {calendarOpen && <JalaliDateField value={draft.end_date} minExclusive={today} onEscape={closeCalendar}
+                  onChange={(value) => { change("end_date", value); closeCalendar(); }} />}
               </div>
             </div>
             <details className={styles.note}>
@@ -218,6 +256,7 @@ export default function NewSubscriptionPage() {
             {reprice && <Banner tone="warn">{reprice}</Banner>}
             {quoteError && <Banner>{quoteError}</Banner>}
           </div>
+          {privacy&&<button type="button" className="pc-button pc-button-outline" onClick={()=>setPrivacy(false)}>نمایش آگاهانهٔ مبلغ و اعتبار برای تأیید</button>}
           {quote ? (
             <>
               <dl className={styles.identity} aria-label="اشتراک مقصد">
@@ -227,8 +266,8 @@ export default function NewSubscriptionPage() {
               <section className={styles.credit} aria-labelledby="purchase-credit-title">
                 <h3 id="purchase-credit-title">از اعتبار محصول</h3>
                 <dl>
-                  <div><dt>اعتبار حجم مصرفی</dt><dd>{formatGb(quote.gb_from_credit)}</dd></div>
-                  <div><dt>اعتبار روز مصرفی</dt><dd>{formatDays(quote.days_from_credit)}</dd></div>
+                  <div><dt>اعتبار حجم مصرفی</dt><dd><FinancialValue>{formatGb(quote.gb_from_credit)}</FinancialValue></dd></div>
+                  <div><dt>اعتبار روز مصرفی</dt><dd><FinancialValue>{formatDays(quote.days_from_credit)}</FinancialValue></dd></div>
                 </dl>
               </section>
               <PurchaseWalletBreakdown
@@ -238,7 +277,7 @@ export default function NewSubscriptionPage() {
               />
               {!quote.affordable && <p className={styles.notice} role="status">
                 {quote.message && <span>{quote.message}</span>}
-                {quote.shortage_toman > 0 && <>کسری موجودی <strong>{formatToman(quote.shortage_toman)}</strong></>}
+                {quote.shortage_toman > 0 && <>کسری موجودی <strong><FinancialValue>{formatToman(quote.shortage_toman)}</FinancialValue></strong></>}
               </p>}
               <WalletDebit amount={quote.toman} />
             </>
@@ -247,7 +286,7 @@ export default function NewSubscriptionPage() {
               {canQuote ? "در حال دریافت پیش‌فاکتور…" : "برای دریافت پیش‌فاکتور، نام کاربری، حجم و تاریخ پایان را تکمیل کنید."}
             </p>
           )}
-          <button className={styles.submit} type="submit" disabled={pending || !quote?.affordable || !quote.consent_token}>
+          <button className={styles.submit} type="submit" disabled={privacy || pending || !quote?.affordable || !quote.consent_token}>
             {pending ? "در حال بررسی…" : followUp ? "پیگیری همان عملیات" : "ثبت اشتراک"}
           </button>
           {reviewOpen ? <button className="pc-button pc-button-outline mt-2" type="button" disabled={inputsLocked}
@@ -259,7 +298,7 @@ export default function NewSubscriptionPage() {
           <h2 className="pc-section-title">خلاصه درخواست</h2>
           <Facts rows={[["حجم درخواستی",formatGb(quote?.need_gb)],["مدت درخواستی",quote?formatDays(quote.need_days):"—"],
             ["تاریخ پایان",<bdi dir="ltr">{formatDate(request.draft.end_date)}</bdi>],
-            ["موجودی کیف پول",quote?formatToman(quote.balance_toman):"—"]]}/>
+            ["موجودی کیف پول",<FinancialValue>{quote?formatToman(quote.balance_toman):"—"}</FinancialValue>]]}/>
         </aside>}
       </form>
     </div>

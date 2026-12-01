@@ -1,33 +1,21 @@
 "use client";
 
-import Link from "next/link";
-import { ActionLink, NavRow, PageHead, Wallet } from "@/components/Design";
-import { IconTile } from "@/components/Icons";
-import { Banner } from "@/components/ui";
-import { sessionUsername } from "@/lib/api";
-import { formatInt } from "@/lib/format";
-import { usePartnerDashboard } from "@/lib/partner-dashboard";
+import { PageHead,Wallet,ActionLink } from "@/components/Design";
+import { Skeleton, Banner } from "@/components/ui";
+import { CreditSummary,Metric,SubscriptionsOverview,useHomeSummary } from "@/components/HomeSummary";
+import { RecentTransactions } from "@/components/LedgerTable";
 
-export default function PartnerHome() {
-  const {data, error} = usePartnerDashboard();
-  const username = sessionUsername();
-  return <>
-    <PageHead title={username ? <>سلام، <bdi dir="ltr">{username}</bdi></> : "داشبورد همکار"}
-      description="نمای کلی حساب و دسترسی به بخش‌های اصلی" />
-    {error && <div className="mb-4"><Banner>{error}</Banner></div>}
-    {data ? <div className="pc-partner-metrics">
-      <Wallet amount={data.balance_toman} />
-      <Link href="/partner/subscriptions" className="pc-card pc-count">
-        <IconTile name="layers" />
-        <span className="pc-quiet">تعداد اشتراک</span>
-        <strong>{formatInt(data.subscription_count)}</strong>
-        <span className="pc-quiet">کل اشتراک‌های ساخته‌شده</span>
-      </Link>
-    </div> : <p className="pc-card pc-quiet mb-4" role="status">{error ? "اطلاعات حساب در دسترس نیست." : "در حال بارگیری داشبورد…"}</p>}
-    <div className="pc-dashboard-cta"><ActionLink href="/partner/subscriptions/new" icon="plus">ساخت اشتراک</ActionLink></div>
-    <div className="pc-dashboard-shortcuts">
-      <div className="pc-card !p-0"><NavRow href="/partner/products" icon="product" title="اعتبار و نرخ محصولات" description="مشاهدهٔ اعتبار حجم و روز و نرخ هر محصول" /></div>
-      <div className="pc-card !p-0"><NavRow href="/partner/ledger" icon="receipt" title="تاریخچه تراکنش‌ها" description="سوابق تغییر موجودی و اعتبار" /></div>
-    </div>
-  </>;
+export default function PartnerHome(){
+  const {summary,error}=useHomeSummary("partner");
+  return <div className="space-y-4"><PageHead title={summary?<>سلام، <bdi>{summary.display_name||summary.username}</bdi></>:"داشبورد همکار"} description="نمای کلی حساب و کارهای جاری"/>
+    {error?<Banner>{error}</Banner>:!summary?<Skeleton label="در حال بارگیری اطلاعات حساب…"/>:<>
+      {summary.sales_suspended&&<Banner>فروش برای حساب شما معلق است؛ مدیریت اشتراک‌های قبلی طبق مجوزها امکان‌پذیر است.</Banner>}
+      {summary.balance_toman!==undefined&&<Wallet amount={summary.balance_toman} fingerprint={summary.wallet_fingerprint} accountKey={summary.account_key}/>}
+      <div className="grid grid-cols-2 gap-3"><Metric icon="layers" label="اشتراک‌ها" value={summary.subscription_count} href="/partner/subscriptions"/><Metric icon="clock" label="نزدیک انقضا" value={summary.near_expiry_count} href="/partner/subscriptions?status=near_expiry"/></div>
+      {!summary.sales_suspended&&summary.buyable_product_count===0&&<Banner>در حال حاضر محصول مجازی برای ساخت اشتراک جدید ندارید؛ برای دسترسی با مدیر تماس بگیرید.</Banner>}
+      {!summary.sales_suspended&&summary.buyable_product_count!==0?<ActionLink href="/partner/subscriptions/new" icon="plus">اشتراک جدید</ActionLink>:<button className="pc-button pc-button-primary" disabled>اشتراک جدید</button>}
+      <ActionLink href="/partner/subscriptions" icon="layers" secondary>مدیریت اشتراک‌ها</ActionLink>
+      <SubscriptionsOverview summary={summary} scope="partner"/><CreditSummary summary={summary}/><RecentTransactions scope="partner" rows={summary.recent}/>
+    </>}
+  </div>;
 }

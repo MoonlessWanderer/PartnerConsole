@@ -20,15 +20,18 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
 
+from partner_ban_fixtures import set_partner_ban
 from app.core.config import settings
 from app.core.database import make_engine
 from app.core.errors import AppError
 from app.core.security import _reserve_bucket, create_token, decode_token, revoke_token
 from app.models import LoginThrottle, PanelOperation, Partner, PartnerProductCredit, Subscription, WalletLedger, RevokedToken
-from app.services import money_sync
-from app.services.subscriptions import Actor, create_subscription, increase_subscription, set_partner_ban, update_note
+from app.services import money_sync, reporting
+from app.services.subscriptions import Actor, create_subscription, increase_subscription, update_note
 from test_billing import seed, gateway, PanelSim, NOW, jalali
-from test_mysql_compatibility import migration_config
+from test_mysql_compatibility import migration_config, migration_head
+from test_stage6_http import api_env, deletion_panel
+from test_timeline_identity import run_subscription_timeline_lifecycle
 
 
 def isolated_mysql_url(raw):
@@ -68,18 +71,15 @@ def mysql_engine():
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(settings, 'database_url', raw)
             command.upgrade(migration_config(), '0004_subscription_identity')
-            with sessionmaker(bind=engine)() as db:
-                partner, product = seed(db, balance=3_000_000_000, credit_gb=Decimal('1.234567'))
-                partner.username = 'migration_synthetic'
-                pid, product_id = partner.id, product.id
-                db.commit()
+            from test_next_upgrade import legacy_seed
+            pid, product_id = legacy_seed(engine, username='migration_synthetic', balance=3_000_000_000, credit_gb=Decimal('1.234567'))
             command.upgrade(migration_config(), 'head')
             command.upgrade(migration_config(), 'head')
         with sessionmaker(bind=engine)() as db:
             assert db.get(Partner, pid).balance_toman == 3_000_000_000
             assert db.scalar(select(PartnerProductCredit.credit_gb).where(
                 PartnerProductCredit.product_id == product_id)) == Decimal('1.234567')
-            assert db.scalar(text('SELECT version_num FROM alembic_version')) == '0005_security_state'
+            assert db.scalar(text('SELECT version_num FROM alembic_version')) == migration_head()
         yield engine
     finally:
         engine.dispose()
@@ -236,7 +236,11 @@ def test_mysql_mock_panel_finance_replay_and_group_ban(mysql_engine):
         set_partner_ban(db, partner_id=pid, banned=True, actor=Actor('admin', 1),
                         gateway_factory=lambda panel: gateway(sim))
         db.expire_all()
-        assert db.get(Partner, pid).banned and db.get(Subscription, sub_id).blocked_by_partner_ban
+        assert not db.get(Partner, pid).banned and db.get(Subscription, sub_id).blocked_by_partner_ban
+        update_note(db, sub_id=sub_id, partner_id=pid, note='account still active')
+        db.commit()
+        from app.services.partner_ban import set_account_ban
+        set_account_ban(db, pid, True)
         with pytest.raises(AppError) as denied:
             update_note(db, sub_id=sub_id, partner_id=pid, note='must be denied')
         assert denied.value.status_code == 403
@@ -320,3 +324,39 @@ def test_mysql_uncertain_panel_result_stays_pending_and_recovers_once(mysql_engi
                                                      PanelOperation.status == 'pending')) is None
         assert not db.scalars(select(WalletLedger).where(WalletLedger.partner_id == pid,
                                                          WalletLedger.reason == 'operation_rollback')).all()
+
+
+def test_mysql_live_timeline_after_delete(mysql_engine, tmp_path, deletion_panel):
+    env = api_env(tmp_path, deletion_panel[0])
+    env['DATABASE_URL'] = os.environ['PARTNERPANEL_MYSQL_TEST_URL']
+    run_subscription_timeline_lifecycle(tmp_path, deletion_panel, env, mysql_engine, reuses_id=False)
+
+
+def test_mysql_reports_aggregate_json_with_connection_collation(mysql_engine):
+    pid, product_id = seeded(mysql_engine)
+    journal = [
+        ("create", json.dumps({"charge": {"toman": 90, "gb_from_credit": "2.5", "days_from_credit": 3}})),
+        ("increase", json.dumps({"charge": {"toman": None, "gb_from_credit": "0", "days_from_credit": 0}})),
+        ("reset_traffic", json.dumps({"cost": 5})),
+        ("create", "invalid historical payload"),
+        ("delete", json.dumps({"gb_back": "1.25", "days_back": 3})),
+    ]
+    with sessionmaker(bind=mysql_engine)() as db:
+        db.add_all(
+            PanelOperation(partner_id=pid, product_id=product_id, username="report_fixture",
+                           kind=kind, status="completed", payload=payload)
+            for kind, payload in journal
+        )
+        db.flush()
+        for admin in (False, True):
+            result = reporting.report(db, pid, product_id, None, None, 10, 0, admin=admin)
+            metrics = result["metrics"]
+            assert metrics["orders"] == 4
+            assert Decimal(metrics["toman"]) == 95
+            assert Decimal(metrics["credit_gb"]) == Decimal("2.5")
+            assert Decimal(metrics["refund_gb"]) == Decimal("1.25")
+            assert metrics["missing_details"] == 2
+            assert result["total"] == 5
+            assert Decimal(result["products"][0]["toman"]) == 95
+            if admin:
+                assert Decimal(result["partners"][0]["toman"]) == 95

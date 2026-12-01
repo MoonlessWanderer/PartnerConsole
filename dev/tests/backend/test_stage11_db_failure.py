@@ -19,6 +19,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from partner_ban_fixtures import drive_partner_ban, set_partner_ban, worker_clock
 from app.core.errors import AppError
 from app.models import PanelOperation, Partner, PartnerProductCredit, Subscription, WalletLedger
 from app.services import money_sync
@@ -30,7 +31,6 @@ from app.services.subscriptions import (
     delete_subscription,
     increase_subscription,
     reset_traffic,
-    set_partner_ban,
 )
 from test_billing import GB, NOW, PanelSim, gateway, jalali, seed
 from test_stage11_reproductions import _make_sub, db  # noqa: F401
@@ -368,11 +368,12 @@ def test_panel_read_failure_during_recovery_keeps_the_row_pending(db, sim, monke
     assert len(sim.updates) == updates and landed()
 
 
-def test_partner_ban_crash_after_update_does_not_resend(db, sim):
+def test_partner_ban_crash_after_update_does_not_resend(db, sim, monkeypatch):
     client = gateway(sim)
     partner, _product, sub = _make_sub(db, client)
     uid = sub.v2_user_id
     start = len(sim.updates)
+    advance = worker_clock(monkeypatch)
 
     class Crash:
         def __init__(self, inner):
@@ -392,11 +393,11 @@ def test_partner_ban_crash_after_update_does_not_resend(db, sim):
     assert sim.users[uid]["banned"] in (1, True)
     op = db.scalar(select(PanelOperation).where(PanelOperation.kind == "partner_ban"))
     assert op.status == "pending"
-    _expire_lease(db, op.id)
-    assert _restart_and_reconcile(db, sim) == 1
+    advance(120)
+    drive_partner_ban(db, lambda _panel: gateway(sim))
     db.rollback()
-    assert db.scalar(select(PanelOperation.status).where(PanelOperation.id == op.id)) == "completed"
-    assert db.scalar(select(Subscription.banned).where(Subscription.id == sub.id)) is True
+    assert db.scalar(select(PanelOperation.status).where(PanelOperation.id == op.id)) == "attention"
+    assert db.scalar(select(Subscription.blocked_by_partner_ban).where(Subscription.id == sub.id)) is False
     assert len(sim.updates) - start == 1
 
 
@@ -404,20 +405,25 @@ def test_partner_ban_checkpoint_db_failure_does_not_resend(db, sim, monkeypatch)
     client = gateway(sim)
     partner, _product, sub = _make_sub(db, client)
     start = len(sim.updates)
-    real = money_sync._save_owned
+    from app.services import partner_ban_worker
+
+    real = partner_ban_worker._outcome
+    advance = worker_clock(monkeypatch)
     state = {"fired": False}
 
-    def fail_checkpoint(db_, op_id, values, **kwargs):
-        if "payload" in values and not state["fired"] and '"done": true' in values["payload"]:
+    def fail_checkpoint(db_, job, target, result, *args, **kwargs):
+        if result == "applied" and not state["fired"]:
             state["fired"] = True
             raise _db_error(2013)
-        return real(db_, op_id, values, **kwargs)
+        return real(db_, job, target, result, *args, **kwargs)
 
-    monkeypatch.setattr(money_sync, "_save_owned", fail_checkpoint)
-    with pytest.raises(AppError) as caught:
+    monkeypatch.setattr(partner_ban_worker, "_outcome", fail_checkpoint)
+    with pytest.raises(OperationalError):
         set_partner_ban(db, partner_id=partner.id, banned=True, actor=Actor("admin", 1),
                         gateway_factory=lambda _panel: gateway(sim))
-    assert caught.value.status_code == 503 and state["fired"]
-    monkeypatch.undo()
-    assert _restart_and_reconcile(db, sim) == 1
+    assert state["fired"]
+    db.rollback()
+    advance(120)
+    drive_partner_ban(db, lambda _panel: gateway(sim))
+    assert db.get(Subscription, sub.id).blocked_by_partner_ban
     assert len(sim.updates) - start == 1

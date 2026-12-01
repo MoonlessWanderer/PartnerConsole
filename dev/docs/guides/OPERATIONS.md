@@ -2,11 +2,11 @@
 
 منطق مالی، journal، pending، attention، lease و recovery عوض نشده است. worker در `ENVIRONMENT=production` مهاجرت نمی‌کند. قبل از bootstrap هر دو فرآیند باید ایستاده باشند.
 
-Head مهاجرت `0005_security_state` است:
+Head مهاجرت `0009_account_notices` است:
 
-`0001_initial` → `0002_panel_operations` → `0003_operation_lease` → `0004_subscription_identity` → `0005_security_state`
+`0001_initial` → `0002_panel_operations` → `0003_operation_lease` → `0004_subscription_identity` → `0005_security_state` → `0006_product_policy` → `0007_account_sessions` → `0008_notifications` → `0009_account_notices`
 
-Downgrade نسخهٔ `0005` جدول ابطال توکن و شمارنده را حذف می‌کند و روش بازگشت نیست. `alembic stamp` و ویرایش دستی revision ممنوع است مگر طرح جداگانه‌ای روی نسخهٔ آزمایشی تأیید شده باشد.
+مهاجرت‌های جدید افزایشی‌اند: سیاست محصول، ارتباط همکار–محصول، الگو، نشست/ورود واقعی و اعلان؛ دارایی و هویت تاریخی قبلی تغییر نمی‌کنند. Downgrade داده‌های جدید را حذف می‌کند و روش بازگشت نیست. `alembic stamp` و ویرایش دستی revision ممنوع است مگر طرح جداگانه‌ای روی نسخهٔ آزمایشی تأیید شده باشد. پیش از ارتقا پشتیبان قابل بازیابی روی مقصد جدا تهیه کنید. پس از ارتقا به دلیل نبود رکورد نشست پایدار برای JWTهای قدیمی، یک بار ورود مجدد لازم است؛ نشست یا تاریخچهٔ ساختگی backfill نمی‌شود.
 
 ## فرمان‌ها
 
@@ -22,7 +22,7 @@ bash scripts/reset-admin-password.sh --confirm-database USERNAME
 bash scripts/backup.sh
 ```
 
-reset رمز را مخفی می‌پرسد، کاربر جدید نمی‌سازد و مهاجرت نمی‌کند. تغییر رمز توکن‌های قبلی را باطل نمی‌کند. برای بستن نشست ادمین `ADMIN_JWT_SECRET` را در `config/api.env` عوض کنید و restart کنید. برای همکار `PARTNER_JWT_SECRET` را عوض کنید. `SECRET_KEY` و `PANEL_ENCRYPTION_KEY` را برای بستن نشست نچرخانید.
+reset رمز را مخفی می‌پرسد، کاربر جدید نمی‌سازد و مهاجرت نمی‌کند. تغییر رمز، تمام نشست‌های همان حساب را اتمی باطل می‌کند و ورود مجدد لازم است. در صفحهٔ امنیت می‌توان یک نشست یا سایر نشست‌های حساب خود را باطل کرد؛ مدیر نشست‌های همکار منتخب را بدون ورود به حساب او می‌بیند و باطل می‌کند. `SECRET_KEY` و `PANEL_ENCRYPTION_KEY` را برای بستن نشست نچرخانید. برای نگهداری رمز مدیریتی CLI ابتدا schema را تا head آماده کنید.
 
 ## پایگاه MySQL
 

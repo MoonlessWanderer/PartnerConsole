@@ -13,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 
 from local_http import BACKEND
 
+from partner_ban_fixtures import set_partner_ban
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.database import Base, make_engine
 from app.core.errors import AppError, V2BoardError
@@ -41,7 +42,6 @@ from app.services.subscriptions import (
     increase_subscription,
     quote_operation,
     reset_traffic,
-    set_partner_ban,
     set_subscription_ban,
 )
 
@@ -542,6 +542,30 @@ def test_delete_refunds_unused_credit_without_toman(db, sim):
     client.close()
 
 
+def test_sub_millith_gb_quote_preserves_display_values_and_byte_usage(db, sim):
+    partner, product = seed(db, balance=50_000, price_gb=1000)
+    with gateway(sim) as client:
+        sub, _, _ = create_subscription(
+            db, partner_id=partner.id, product_id=product.id, username="bytequote",
+            traffic_cap_gb="5.125", end_date=jalali(date(2026, 6, 25)), note=None,
+            actor=Actor("partner", partner.id), gateway=client, now=NOW,
+        )
+        db.commit()
+        sim.users[sub.v2_user_id]["u"] = 1
+        increase = quote_operation(
+            db, partner_id=partner.id, action="increase", product_id=None, subscription_id=sub.id,
+            traffic_cap_gb="5.126", end_date=None, gateway=client, now=NOW,
+        )
+        reset = quote_operation(
+            db, partner_id=partner.id, action="reset_traffic", product_id=None, subscription_id=sub.id,
+            traffic_cap_gb=None, end_date=None, gateway=client, now=NOW,
+        )
+
+    assert (increase["before_cap_gb"], increase["after_cap_gb"]) == ("5.125", "5.126")
+    assert (increase["need_gb"], increase["gb_paid"], increase["toman"]) == ("0.001", "0.001", 1)
+    assert (reset["used_bytes"], reset["used_gb"], reset["toman"]) == (1, "0", 0)
+
+
 def test_reset_traffic_charges_used_times_price(db, sim):
     partner, product = seed(db, balance=50_000, price_gb=100)
     client = gateway(sim)
@@ -631,7 +655,7 @@ def test_partner_ban_only_reopens_flagged_subscriptions(db, sim):
     db.refresh(first)
     db.refresh(second)
     db.refresh(partner)
-    assert partner.banned is True
+    assert partner.banned is False
     assert first.banned is True and first.blocked_by_partner_ban is True
     assert second.banned is True and second.blocked_by_partner_ban is False
     assert sim.users[first.v2_user_id]["banned"] == 1
@@ -1532,7 +1556,7 @@ def test_definite_decrease_and_reset_errors_reverse_once(db, sim):
 
 
 def test_concurrent_increase_charges_once(tmp_path, sim):
-    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/race.db")
+    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/race.db", sqlite_write=True)
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     db = Session()
@@ -1680,6 +1704,7 @@ def test_http_error_with_unreadable_panel_does_not_refund(db, sim):
     class Unreadable:
         def __init__(self, inner):
             self.inner = inner
+            self.reads = 0
 
         def update_user(self, _payload):
             raise V2BoardError("ذخیره نشد")
@@ -1691,6 +1716,11 @@ def test_http_error_with_unreadable_panel_does_not_refund(db, sim):
             raise V2BoardError("خطای پنل (500)")
 
         def get_user_info(self, _user_id):
+            # The new volume-policy contract performs a valid pre-debit read.
+            # Fail subsequent reads to retain this recovery-boundary test.
+            self.reads += 1
+            if self.reads == 1:
+                return self.inner.get_user_info(_user_id)
             raise V2BoardError("خطای پنل (500)")
 
         def __getattr__(self, name):
@@ -1774,7 +1804,7 @@ def test_delete_http_error_follows_what_the_panel_shows(db, sim):
 
 
 def test_leased_operation_is_not_run_twice(tmp_path, sim):
-    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/lease.db")
+    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/lease.db", sqlite_write=True)
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     db = Session()
@@ -2060,7 +2090,7 @@ def test_product_rename_and_price_do_not_touch_panel_identity(db, sim):
 def test_expired_lease_does_not_refund_or_charge_twice(tmp_path, sim):
     from app.services.money_sync import _claim
 
-    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/expire.db")
+    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/expire.db", sqlite_write=True)
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     db = Session()
@@ -2156,7 +2186,7 @@ def test_expired_lease_does_not_refund_or_charge_twice(tmp_path, sim):
 
 
 def test_slow_panel_read_does_not_block_another_connection(tmp_path, sim):
-    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/slow.db")
+    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/slow.db", sqlite_write=True)
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     db = Session()
@@ -2266,7 +2296,7 @@ def test_two_processes_cannot_lose_a_balance_update(tmp_path):
     import subprocess
     import sys
 
-    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/procs.db")
+    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/procs.db", sqlite_write=True)
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     db = Session()
@@ -2280,7 +2310,7 @@ sys.path.insert(0, sys.argv[1])
 from sqlalchemy.orm import sessionmaker
 from app.core.database import make_engine
 from app.services.subscriptions import Actor, admin_adjust
-engine = make_engine("sqlite:///" + sys.argv[2])
+engine = make_engine("sqlite:///" + sys.argv[2], sqlite_write=True)
 db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
 admin_adjust(db, partner_id=int(sys.argv[3]), asset="toman", amount=1000, product_id=None, actor=Actor("admin", 1))
 db.commit()
@@ -2293,7 +2323,7 @@ engine.dispose()
     ]
     codes = [proc.wait(20) for proc in procs]
     assert codes == [0, 0]
-    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/procs.db")
+    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/procs.db", sqlite_write=True)
     check = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
     try:
         assert int(check.get(Partner, partner_id).balance_toman) == 2000
@@ -2306,7 +2336,7 @@ engine.dispose()
 def test_reconcile_does_not_touch_a_leased_operation(tmp_path, sim):
     from app.services.money_sync import reconcile_pending
 
-    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/recon.db")
+    engine = make_engine(f"sqlite:///{tmp_path.as_posix()}/recon.db", sqlite_write=True)
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     db = Session()

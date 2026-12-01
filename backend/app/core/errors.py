@@ -5,6 +5,11 @@ class AppError(Exception):
         self.status_code = status_code
 
 
+class EditConflict(AppError):
+    def __init__(self):
+        super().__init__("این اطلاعات پس از دریافت شما تغییر کرده است؛ نسخهٔ تازه را بررسی کنید.", 409)
+
+
 class V2BoardError(AppError):
     # True only when the panel answered with its own handled error for this request.
     panel_rejected = False
@@ -15,6 +20,12 @@ class V2BoardError(AppError):
 
 class AuthExpired(V2BoardError):
     pass
+
+
+class PanelRateLimited(V2BoardError):
+    def __init__(self, retry_after: str | None):
+        super().__init__("پنل درخواست‌ها را موقتاً محدود کرده است")
+        self.retry_after = retry_after
 
 
 class PanelCredentialsRejected(V2BoardError):

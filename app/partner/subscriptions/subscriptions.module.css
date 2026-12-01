@@ -11,10 +11,16 @@
 .headerGrid h1 { font-size:29px; font-weight:700; line-height:1.45; color:var(--pc-heading); }
 
 .createAction {
-  @apply inline-flex min-h-11 items-center justify-center gap-2 bg-brand px-4 text-sm font-bold text-white transition-colors hover:bg-branddark;
+  @apply inline-flex min-h-11 items-center justify-center gap-2 px-4 text-sm font-bold transition-colors;
+  background: var(--pc-brand);
+  color: var(--pc-surface);
   grid-area: create;
   justify-self: end;
   border-radius: 0.625rem;
+}
+
+.createAction:hover {
+  background: var(--pc-brand-deep);
 }
 
 .createAction svg {
@@ -26,7 +32,10 @@
 }
 
 .searchControl {
-  @apply grid border border-slate-200 bg-white text-sm text-slate-900;
+  @apply grid border text-sm;
+  border-color: var(--pc-control-border);
+  background: var(--pc-surface);
+  color: var(--pc-text);
   grid-template-columns: 2.75rem minmax(0, 1fr);
   border-radius: 0.625rem;
 }
@@ -44,11 +53,21 @@
   display: none;
 }
 
+.searchControl input::placeholder {
+  color: var(--pc-muted);
+}
+
 .searchAction {
-  @apply grid min-h-11 place-items-center text-slate-600 hover:text-brand;
+  @apply grid min-h-11 place-items-center;
+  color: var(--pc-secondary);
   grid-column: 1;
   grid-row: 1;
   border-radius: inherit;
+}
+
+.searchAction:hover {
+  background: var(--pc-icon-tint);
+  color: var(--pc-brand);
 }
 
 .searchIcon {
@@ -78,28 +97,32 @@
 
 .searchControl input:focus-visible,
 .searchAction:focus-visible {
-  @apply outline outline-2 outline-brand;
+  outline: 2px solid var(--pc-brand);
   outline-offset: -3px;
 }
 
 .createAction:focus-visible,
 .manageLink:focus-visible,
 .pagination button:focus-visible {
-  @apply outline outline-2 outline-brand;
+  outline: 2px solid var(--pc-brand);
   outline-offset: 3px;
 }
 
 .panel {
-  @apply overflow-hidden border border-slate-200 bg-white;
+  @apply overflow-hidden border;
+  border-color: var(--pc-border);
+  background: var(--pc-surface);
   border-radius: 0.875rem;
 }
 
 .panel:focus-visible {
-  @apply outline outline-2 outline-offset-2 outline-brand;
+  outline: 2px solid var(--pc-brand);
+  outline-offset: 2px;
 }
 
 .count {
-  @apply px-4 py-3 text-sm font-bold text-slate-900;
+  @apply px-4 py-3 text-sm font-bold;
+  color: var(--pc-text);
 }
 
 .error {
@@ -107,7 +130,9 @@
 }
 
 .empty {
-  @apply border-t border-slate-200 px-4 py-6 text-sm text-slate-600;
+  @apply border-t px-4 py-6 text-sm;
+  border-color: var(--pc-border);
+  color: var(--pc-muted);
 }
 
 .table {
@@ -115,12 +140,18 @@
 }
 
 .table :is(th, td) {
-  @apply border-slate-200 p-3 text-start whitespace-normal;
+  @apply p-3 text-start whitespace-normal;
+  border-color: var(--pc-border);
   overflow-wrap: anywhere;
 }
 
 .table thead th {
-  @apply bg-slate-50 text-slate-600;
+  background: var(--pc-icon-tint);
+  color: var(--pc-secondary);
+}
+
+.table tbody tr:hover {
+  background: var(--pc-info-bg);
 }
 
 .table :is(th, td):first-child {
@@ -143,25 +174,15 @@
   @apply text-left;
 }
 
-.usernameGroup {
-  @apply flex min-w-0 items-center gap-1;
-}
-
 .username {
   @apply min-w-0 font-bold;
 }
 
-.activeIcon {
-  @apply shrink-0 text-emerald-800;
-}
-
-.statusLabel {
-  @apply inline-block max-w-full rounded-md bg-amber-100 px-2 py-1 text-xs font-medium text-amber-900;
-}
-
 .manageLink,
 .pagination button {
-  @apply inline-flex min-h-11 items-center bg-[var(--pc-icon-tint)] px-3 text-sm font-bold text-brand;
+  @apply inline-flex min-h-11 items-center px-3 text-sm font-bold;
+  background: var(--pc-icon-tint);
+  color: var(--pc-brand);
   border-radius: 0.625rem;
 }
 
@@ -175,11 +196,13 @@
 }
 
 .pagination {
-  @apply flex items-center justify-between gap-3 border-t border-slate-200 p-3;
+  @apply flex items-center justify-between gap-3 border-t p-3;
+  border-color: var(--pc-border);
 }
 
 .pagination button:disabled {
-  @apply bg-slate-100 text-slate-500;
+  background: var(--pc-bg);
+  color: var(--pc-muted);
 }
 
 @media (max-width: 42.5rem) {
@@ -202,7 +225,9 @@
   .empty,
   .mobileList,
   .pagination {
-    @apply rounded-xl border border-slate-200 bg-white;
+    @apply rounded-xl border;
+    border-color: var(--pc-border);
+    background: var(--pc-surface);
   }
 
   .table {
@@ -214,23 +239,31 @@
   }
 
   .mobileList > li + li {
-    @apply border-t border-slate-200;
+    border-top: 1px solid var(--pc-border);
   }
 
   .rowLink {
-    @apply grid min-h-11 items-center gap-x-3 px-3 py-2 text-sm leading-snug text-slate-900 no-underline;
+    @apply grid min-h-11 items-center gap-x-2 gap-y-1 px-3 py-2 text-sm leading-snug no-underline;
+    color: var(--pc-text);
     grid-template-columns: 34px minmax(0,1fr) max-content 16px;
-    grid-template-areas: "icon identity meta chevron";
+    grid-template-areas: "icon identity meta chevron" ". facts facts .";
+  }
+
+  .rowLink:hover {
+    background: var(--pc-info-bg);
   }
 
   .rowLink:focus-visible {
-    @apply rounded-lg outline outline-2 outline-brand;
+    @apply rounded-lg;
+    outline: 2px solid var(--pc-brand);
     outline-offset: -2px;
   }
 
   .rowIdentity,
-  .rowMeta {
-    @apply grid gap-1 text-slate-600;
+  .rowMeta,
+  .rowFacts {
+    @apply grid gap-1;
+    color: var(--pc-secondary);
   }
 
   .rowIdentity {
@@ -240,33 +273,43 @@
 
   .rowIdentity .username,
   .rowProduct {
-    @apply min-w-0 truncate;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .rowIdentity .username {
-    @apply text-base text-slate-900;
+    @apply text-base;
+    color: var(--pc-text);
+  }
+
+  .rowFacts {
+    grid-area: facts;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-block: 2px;
+    font-size: .75rem;
+    overflow-wrap: anywhere;
   }
 
   .rowMeta {
-    @apply justify-items-start whitespace-nowrap text-right;
+    @apply justify-items-start text-right;
     grid-area: meta;
-  }
-
-  .rowMeta .statusLabel {
-    @apply rounded-none bg-transparent p-0;
-    font-size: inherit;
+    max-width: 6rem;
   }
 
   .rowLink > :global(.pc-icon-tile) { grid-area:icon; width:32px;height:32px; }
   .rowChevron {
     width:16px;
-    @apply text-slate-600;
+    color: var(--pc-secondary);
     grid-area: chevron;
   }
 
   .pagination {
     @apply mt-3;
   }
+}
+
+@media (max-width: 22rem) {
+  .rowFacts { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 33.75rem) {
@@ -276,8 +319,6 @@
 }
 
 .toolbar { padding:12px 14px; border-bottom:1px solid var(--pc-border); }
-.panel,.searchControl { border-color:var(--pc-border);background:var(--pc-surface); }
-.table thead th {background:var(--pc-icon-tint);}
 @media(max-width:680px) {
   .headerGrid h1 { font-size:24px; }
   .searchForm { width:100%; }

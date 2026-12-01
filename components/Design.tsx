@@ -1,5 +1,9 @@
+"use client";
+
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { FinancialValue, usePreferences } from "@/components/Preferences";
+import { EmptyState } from "@/components/ui";
 import { Icon, IconTile, type IconName } from "@/components/Icons";
 import { formatInt } from "@/lib/format";
 
@@ -36,11 +40,39 @@ export function NavRow({ href, icon, title, description }: {
 }
 
 function TomanAmount({ amount }: { amount: string | number }) {
-  return <span className="pc-money pc-financial"><bdi dir="ltr">{formatInt(amount)}</bdi>{" "}<span>تومان</span></span>;
+  return <FinancialValue><span className="pc-money"><bdi dir="ltr">{formatInt(amount)}</bdi>{" "}<span>تومان</span></span></FinancialValue>;
 }
 
-export function Wallet({ amount }: { amount: string | number }) {
-  return <section className="pc-wallet pc-financial" aria-label="موجودی کیف پول">
+export function Wallet({ amount, fingerprint, accountKey }: { amount: string | number; fingerprint?: string; accountKey?: string }) {
+  const { privacy } = usePreferences();
+  const card = useRef<HTMLElement>(null);
+  const last = useRef<string | null>(null);
+  const [glow, setGlow] = useState(false);
+  useEffect(() => {
+    const element = card.current;
+    if (!element || !fingerprint || !accountKey || privacy) { setGlow(false); return; }
+    const key = `pc.wallet-effect.${accountKey}`;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let visible = false;
+    const apply = () => {
+      if (!visible || document.visibilityState !== "visible") return;
+      let previous = last.current;
+      try { previous = localStorage.getItem(key) || previous; } catch { /* same mount still deduplicates */ }
+      const comparison = `${accountKey}:${fingerprint}`;
+      if (previous === fingerprint || previous === comparison) return;
+      last.current = comparison;
+      // Only opaque server-provided values persist, never the amount itself.
+      try { localStorage.setItem(key, fingerprint); } catch { /* storage may be restricted */ }
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      setGlow(true); timeout = setTimeout(() => setGlow(false), 900);
+    };
+    if (!("IntersectionObserver" in window)) return;
+    const observer = new IntersectionObserver(entries => { visible = entries.some(entry => entry.isIntersecting); apply(); }, { threshold: .25 });
+    observer.observe(element);
+    document.addEventListener("visibilitychange", apply);
+    return () => { observer.disconnect(); document.removeEventListener("visibilitychange", apply); if (timeout) clearTimeout(timeout); setGlow(false); };
+  }, [fingerprint, accountKey, privacy]);
+  return <section ref={card} className={`pc-wallet ${glow ? "pc-wallet-glow" : ""}`} aria-label="موجودی کیف پول">
     <IconTile name="wallet" />
     <div className="pc-wallet-label">موجودی کیف پول</div>
     <strong><TomanAmount amount={amount} /></strong>
@@ -71,7 +103,7 @@ type ResponsiveRow = {
 export function ResponsiveTable({ label, columns, rows, empty = "رکوردی برای نمایش وجود ندارد.", icon }: {
   label: string; columns: string[]; rows: ResponsiveRow[]; empty?: string; icon?: IconName;
 }) {
-  if (!rows.length) return <p className="pc-card text-sm pc-quiet" role="status">{empty}</p>;
+  if (!rows.length) return <EmptyState title={empty} />;
   return <div className="pc-table-wrap">
     <div className="pc-table pc-table-desktop">
       <table aria-label={label}>

@@ -6,15 +6,18 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import jwt
-from sqlalchemy import case, delete, update
+from sqlalchemy import case, delete, select, update
 
 from app.core.config import settings
 from app.core.errors import AppError
-from app.models import LoginThrottle, RevokedToken
+from app.models import AccountSession, AdminUser, LoginEvent, LoginThrottle, Partner, RevokedToken
 
 _DUMMY_HASH: str | None = None
 _LOGIN_WINDOW = 600
 _LOGIN_LIMIT = 8
+_ACTIVITY_INTERVAL = 300
+_HISTORY_RETENTION = 90 * 86400
+_SESSION_RETENTION = 30 * 86400
 
 
 def hash_password(password: str) -> str:
@@ -121,20 +124,160 @@ def ensure_api_allowed(role: str, user_id: int, db) -> None:
         raise AppError("تعداد درخواست‌ها زیاد است؛ یک دقیقه بعد دوباره تلاش کنید", 429)
 
 
-def clear_login_failures(key: str, db) -> None:
+def clear_login_failures(key: str, db, *, commit: bool = True) -> None:
     role, _ip, username = json.loads(key)
     db.execute(delete(LoginThrottle).where(LoginThrottle.key == _bucket("account", role, username)))
-    db.commit()
+    if commit:
+        db.commit()
 
 
 def revoke_token(token: str, role: str, db) -> None:
     payload = decode_token(token, role)
-    stmt = _insert(db, RevokedToken).values(jti=payload["jti"], expires_at=int(payload["exp"]))
+    # Coordinate with password changes and the final financial consent check.
+    lock_account(db, role, int(payload["sub"]))
+    _revoke_jti(db, payload["jti"], int(payload["exp"]))
+    db.commit()
+
+
+def _revoke_jti(db, jti: str, expires_at: int) -> None:
+    db.execute(update(AccountSession).where(
+        AccountSession.jti == jti, AccountSession.revoked_at.is_(None),
+    ).values(revoked_at=int(time.time())))
+    stmt = _insert(db, RevokedToken).values(jti=jti, expires_at=expires_at)
     if db.get_bind().dialect.name == "mysql":
         db.execute(stmt.on_duplicate_key_update(jti=RevokedToken.jti))
     else:
         db.execute(stmt.on_conflict_do_nothing(index_elements=[RevokedToken.jti]))
+
+
+def lock_account(db, role: str, user_id: int):
+    model = AdminUser if role == "admin" else Partner
+    return db.scalar(select(model).where(model.id == user_id).with_for_update()
+                     .execution_options(populate_existing=True))
+
+
+def _active_session(db, *, role: str, user_id: int, jti: str) -> AccountSession | None:
+    row = db.get(AccountSession, jti, populate_existing=True)
+    if (row is not None and row.role == role and row.user_id == user_id
+            and row.revoked_at is None and row.expires_at > int(time.time())
+            and db.get(RevokedToken, jti, populate_existing=True) is None):
+        return row
+    return None
+
+
+def session_is_active(db, *, role: str, user_id: int, jti: str) -> bool:
+    return _active_session(db, role=role, user_id=user_id, jti=jti) is not None
+
+
+def ensure_session_active(db, payload: dict) -> AccountSession:
+    row = _active_session(db, role=payload["role"], user_id=int(payload["sub"]), jti=payload["jti"])
+    if row is None:
+        raise AppError("نشست نامعتبر است", 401)
+    return row
+
+
+def record_session_activity(db, row: AccountSession) -> None:
+    now = int(time.time())
+    if row.last_active_at > now - _ACTIVITY_INTERVAL:
+        return
+    db.execute(update(AccountSession).where(
+        AccountSession.jti == row.jti, AccountSession.revoked_at.is_(None),
+        AccountSession.last_active_at <= now - _ACTIVITY_INTERVAL,
+    ).values(last_active_at=now).execution_options(synchronize_session=False))
+
+
+def revoke_account_sessions(db, role: str, user_id: int, *, except_jti: str | None = None,
+                            only_jti: str | None = None) -> int:
+    """Caller holds the owner row lock; session and legacy revocation rows commit together."""
+    query = select(AccountSession).where(
+        AccountSession.role == role, AccountSession.user_id == user_id,
+        AccountSession.revoked_at.is_(None), AccountSession.expires_at > int(time.time()),
+    )
+    if except_jti is not None:
+        query = query.where(AccountSession.jti != except_jti)
+    if only_jti is not None:
+        query = query.where(AccountSession.jti == only_jti)
+    rows = db.scalars(query.with_for_update()).all()
+    for row in rows:
+        _revoke_jti(db, row.jti, row.expires_at)
+    return len(rows)
+
+
+def device_info(user_agent: str) -> tuple[str, str]:
+    """Allowlisted approximate labels only; never retain raw request headers."""
+    agent = user_agent[:512].lower()
+    if "ipad" in agent or "tablet" in agent:
+        device = "tablet"
+    elif "mobile" in agent or "iphone" in agent or "android" in agent:
+        device = "mobile"
+    elif any(marker in agent for marker in ("windows", "macintosh", "x11", "linux")):
+        device = "desktop"
+    else:
+        device = "unknown"
+    browser = "unknown"
+    for marker, label in (("edg", "Edge"), ("opr/", "Opera"), ("firefox/", "Firefox"),
+                          ("fxios/", "Firefox"), ("chrome/", "Chrome"), ("crios/", "Chrome"),
+                          ("safari/", "Safari")):
+        if marker in agent:
+            browser = label
+            break
+    return device, browser
+
+
+def record_login_event(db, role: str, user_id: int | None, result: str, user_agent: str) -> None:
+    now = int(time.time())
+    # Login is an existing checkpoint, not a new background/polling workflow.
+    db.execute(delete(LoginEvent).where(LoginEvent.created_at < now - _HISTORY_RETENTION))
+    db.execute(delete(AccountSession).where(AccountSession.expires_at < now - _SESSION_RETENTION))
+    device, browser = device_info(user_agent)
+    db.add(LoginEvent(role=role, user_id=user_id, result=result, device=device,
+                      browser=browser, created_at=now))
+
+
+def create_account_session(db, role: str, user_id: int, username: str, user_agent: str = "") -> str:
+    token = create_token(role, user_id, username)
+    payload = decode_token(token, role)
+    device, browser = device_info(user_agent)
+    db.add(AccountSession(jti=payload["jti"], role=role, user_id=user_id,
+                          device=device, browser=browser, created_at=int(payload["iat"]),
+                          expires_at=int(payload["exp"]), last_active_at=int(payload["iat"])))
+    record_login_event(db, role, user_id, "success", user_agent)
+    return token
+
+
+def authenticate_account(db, role: str, username: str, password: str, ip: str, user_agent: str):
+    """Bind verified credentials to a durable session before delivering a token."""
+    model = AdminUser if role == "admin" else Partner
+    key = login_key(ip, username, role)
+    try:
+        ensure_login_allowed(key, db)
+    except AppError:
+        owner = db.scalar(select(model.id).where(model.username == username.strip()))
+        record_login_event(db, role, owner, "rate_limited", user_agent)
+        db.commit()
+        raise
+    account = db.scalar(select(model).where(model.username == username.strip()))
+    account_id = account.id if account is not None else None
+    stored_hash = account.password_hash if account is not None else None
+    db.commit()  # release SQLite before the expensive password hash
+    if not check_password(password, stored_hash):
+        record_login_event(db, role, account_id, "invalid_credentials", user_agent)
+        db.commit()
+        raise AppError("نام کاربری یا رمز نادرست است", 401)
+    # A verified old password must not create a session after a concurrent reset.
+    account = lock_account(db, role, account_id)
+    if account is None or account.password_hash != stored_hash or account.username != username.strip():
+        record_login_event(db, role, account_id, "invalid_credentials", user_agent)
+        db.commit()
+        raise AppError("نام کاربری یا رمز نادرست است", 401)
+    if role == "partner" and account.banned:
+        record_login_event(db, role, account_id, "blocked", user_agent)
+        db.commit()
+        raise AppError("حساب شما مسدود است", 403)
+    clear_login_failures(key, db, commit=False)
+    token = create_account_session(db, role, account.id, account.username, user_agent)
     db.commit()
+    return account, token
 
 
 def create_token(role: str, user_id: int, username: str) -> str:

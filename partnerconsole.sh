@@ -289,6 +289,7 @@ with tarfile.open(archive, "r:gz") as package:
                 "scripts/domain.sh", "scripts/render-host-templates.sh", "deploy/requirements.lock.txt",
                 "config/api.env.example", "config/web.env.example",
                 "deploy/nginx/partnerconsole.conf", "deploy/systemd/partnerconsole-api.service",
+                "deploy/systemd/partnerconsole-partner-ban.service", "scripts/run-partner-ban-worker.sh",
                 "deploy/systemd/partnerconsole-web.service"}
     if not required.issubset(members):
         sys.exit("The release archive is missing required files.")
@@ -540,6 +541,9 @@ assert_runtime_locked() {
   assert_root_file "$APP_ROOT/stop.sh"
   assert_root_file "$APP_ROOT/restart.sh"
   assert_root_file "$APP_ROOT/scripts/common.sh"
+  if [[ -e "$APP_ROOT/scripts/run-partner-ban-worker.sh" || -L "$APP_ROOT/scripts/run-partner-ban-worker.sh" ]]; then
+    assert_root_file "$APP_ROOT/scripts/run-partner-ban-worker.sh"
+  fi
   assert_root_file "$APP_ROOT/scripts/backup.sh"
   assert_root_file "$APP_ROOT/scripts/bootstrap.sh"
 }
@@ -981,7 +985,7 @@ rollback_failed_release() {
 }
 
 deploy_fetched() {
-  local commit="$1" previous failed
+  local commit="$1" database_action="${2:-}" previous failed
   previous="$(current_commit || true)"
   reject_local_changes "$previous" "$commit"
   snapshot_release "$APP_ROOT/.release/previous" || die "Could not record the current code. No file was changed. The database was not changed."
@@ -1007,6 +1011,11 @@ deploy_fetched() {
     else
       die "The code update failed. The previous code and directory access were restored, but dependencies could not be rebuilt. The database was not rolled back."
     fi
+  fi
+  if [[ "$database_action" == upgrade ]]; then
+    log "Migrating the existing database before starting the updated application."
+    PP_ROOT="$APP_ROOT" run_app scripts/bootstrap.sh --confirm-database --existing-admin ||
+      die "Database migration failed. The application remains stopped. Check the database and recover with the compatible previous runtime and backup before retrying Update."
   fi
   # A visible release marker must identify files that are ready to resume.
   record_applied_files || die "Could not record the installed file fingerprints."
@@ -1237,14 +1246,22 @@ update_app() {
   fi
   reject_local_changes "$(current_commit || true)" "$commit"
   fetch_release_package "${BASH_SOURCE[0]}" "$archive" || return 1
-  app_running "$APP_ROOT/.release/incoming/scripts/common.sh" || service_state=$?
+  local incoming_common="$APP_ROOT/.release/incoming/scripts/common.sh"
+  app_running "$incoming_common" || service_state=$?
   [[ "$service_state" -lt 2 ]] || die "Cannot verify the application processes and ports. Update stopped."
   ensure_user
   install_deps
-  deploy_fetched "$commit"
+  if [[ "$service_state" == 0 ]]; then
+    PP_ROOT="$APP_ROOT" stop_app "$incoming_common" || die "Could not stop the application before Update."
+  fi
+  (
+    unset DATABASE_URL
+    PP_ROOT="$APP_ROOT" backup_app "$incoming_common"
+  ) || die "Database backup failed. Update stopped before replacing the release or migrating the database."
+  deploy_fetched "$commit" upgrade
   install_launcher
   if [[ "$service_state" == 0 ]]; then
-    restart_app || die "The update is installed, but the application restart failed."
+    PP_ROOT="$APP_ROOT" start_app || die "The update is installed, but the application could not start."
   fi
   log "Update finished on tag ${RELEASE_TAG}. Configuration and database data were kept."
 }
@@ -1365,7 +1382,7 @@ app_running() (
   pp_service_state api 8741 "$uid" || api_state=$?
   pp_service_state web 3741 "$uid" || web_state=$?
   [[ "$api_state" -lt 2 && "$web_state" -lt 2 ]] || return 2
-  [[ "$api_state" == 0 || "$web_state" == 0 ]]
+  [[ "$api_state" == 0 || "$web_state" == 0 ]] || pp_leader_matches partner-ban "$uid"
 )
 
 start_app() {
@@ -1376,7 +1393,7 @@ start_app() {
 stop_app() {
   assert_runtime_locked
   local service_state=0
-  app_running || service_state=$?
+  app_running "${1:-}" || service_state=$?
   [[ "$service_state" -lt 2 ]] || { log "Cannot verify the application processes and ports. Stop refused."; return 1; }
   run_app stop.sh
 }
@@ -1393,21 +1410,19 @@ status_app() {
   run_app status.sh
 }
 logs_app() {
-  if [[ -f "$APP_ROOT/logs/api.log" ]]; then
-    tail -n 40 "$APP_ROOT/logs/api.log"
-  else
-    log "The API log does not exist yet."
-  fi
-  if [[ -f "$APP_ROOT/logs/web.log" ]]; then
-    tail -n 40 "$APP_ROOT/logs/web.log"
-  else
-    log "The web log does not exist yet."
-  fi
+  local service
+  for service in api web partner-ban; do
+    if [[ -f "$APP_ROOT/logs/$service.log" ]]; then
+      tail -n 40 "$APP_ROOT/logs/$service.log"
+    else
+      log "The $service log does not exist yet."
+    fi
+  done
 }
 backup_app() {
   assert_runtime_locked
   local service_state=0
-  app_running || service_state=$?
+  app_running "${1:-}" || service_state=$?
   case "$service_state" in
     0) die "Stop the app before taking a backup." ;;
     1) ;;

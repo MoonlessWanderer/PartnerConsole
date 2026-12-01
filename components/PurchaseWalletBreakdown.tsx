@@ -1,7 +1,6 @@
-import { formatDays, formatToman } from "@/lib/format";
+import { FinancialValue } from "@/components/Preferences";
+import { formatDays, formatGb, formatToman } from "@/lib/format";
 import styles from "./SubscriptionPurchase.module.css";
-
-const volume = new Intl.NumberFormat("fa-IR", { maximumFractionDigits: 6 });
 
 export function PurchaseWalletBreakdown({
   gb, days, gbRate, dayRate, gbCost, dayCost,
@@ -16,14 +15,14 @@ export function PurchaseWalletBreakdown({
   return (
     <>
       <h3>از کیف پول</h3>
-      <dl className={styles.wallet}>
+      <dl className={styles.wallet} aria-label="تفکیک پرداخت از کیف پول">
         <div>
-          <dt>{volume.format(Number(gb))} گیگ × {formatToman(gbRate)}</dt>
-          <dd>{formatToman(gbCost)}</dd>
+          <dt><FinancialValue>{formatGb(gb)}</FinancialValue> × <FinancialValue>{formatToman(gbRate)}</FinancialValue></dt>
+          <dd><FinancialValue>{formatToman(gbCost)}</FinancialValue></dd>
         </div>
         <div>
-          <dt>{formatDays(days)} × {formatToman(dayRate)}</dt>
-          <dd>{formatToman(dayCost)}</dd>
+          <dt><FinancialValue>{formatDays(days)}</FinancialValue> × <FinancialValue>{formatToman(dayRate)}</FinancialValue></dt>
+          <dd><FinancialValue>{formatToman(dayCost)}</FinancialValue></dd>
         </div>
       </dl>
     </>

@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     # Exact origins only. Required for private/loopback panel deployments.
     panel_private_origins: str = ""
     api_rate_limit_per_minute: int = 120
+    partner_ban_panel_requests_per_minute: int = 60
 
     def validate_security(self) -> None:
         """Fail before migrations/bootstrap when a public example key is used."""
@@ -42,6 +43,8 @@ class Settings(BaseSettings):
             raise RuntimeError("ACCESS_TOKEN_EXPIRE_MINUTES must be between 1 and 1440")
         if not 1 <= self.api_rate_limit_per_minute <= 10000:
             raise RuntimeError("API_RATE_LIMIT_PER_MINUTE must be between 1 and 10000")
+        if not 1 <= self.partner_ban_panel_requests_per_minute <= 120:
+            raise RuntimeError("PARTNER_BAN_PANEL_REQUESTS_PER_MINUTE must be between 1 and 120")
         explicit_cors = "cors_origins" in self.model_fields_set
         for origin in self.cors_origin_list:
             parts = urlsplit(origin)

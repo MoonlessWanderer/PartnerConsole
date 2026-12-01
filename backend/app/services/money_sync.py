@@ -27,6 +27,7 @@ from app.integrations.v2board import PanelUserNotFound
 from app.models import PanelOperation, Partner, Subscription, WalletLedger
 from app.services import consent
 from app.services.billing import Charge, D, dec_str, gb_to_bytes, qgb, reset_cost_toman
+from app.services.product_policy import ensure_operation, resolve_policy
 
 logger = logging.getLogger("partner.billing")
 
@@ -382,10 +383,12 @@ def _settle_refund(db: Session, op: PanelOperation, data: dict) -> None:
     subs.lock_partner_row(db, op.partner_id, allow_banned=True)
     credit = subs.lock_credit(db, op.partner_id, op.product_id)
     deleting = op.kind == "delete"
-    subs._give_credit(
+    rows = subs._give_credit(
         db, credit, op.partner_id, op.product_id, None if deleting else op.subscription_id,
         gb, days, "delete_refund" if deleting else "decrease", _actor(data, subs),
     )
+    db.flush()
+    data["refund_ledger_ids"] = [row.id for row in rows]
 
 
 def _revert_cap(db, op: PanelOperation, data: dict) -> None:
@@ -1296,6 +1299,7 @@ def _base_payload(actor, product, **extra) -> dict:
         "actor_id": int(actor.id),
         "email_domain": domain,
         "plan_id": int(plan_id),
+        "product_name": product.name,
         "panel_applied": False,
         "panel_sent": False,
     }
@@ -1326,19 +1330,10 @@ def perform_create(
     username = subs.normalize_username(username)
     cap = subs._check_cap(traffic_cap_gb)
     end = subs._parse_end(end_date)
-    current = subs.now_tehran(now)
-    if end <= current.date():
-        raise AppError("تاریخ پایان باید بعد از امروز باشد")
-    days = subs.need_days(end, current.date())
-    if days <= 0 or days > subs.MAX_DAYS:
-        raise AppError("بازه زمانی نامعتبر است")
     note = (note or "").strip() or None
     if note and len(note) > 2000:
         raise AppError("یادداشت طولانی است")
     product = subs.load_product(db, product_id)
-    if not product.active:
-        raise AppError("این محصول خاموش است و ساخت اشتراک جدید ممکن نیست")
-    subs._ensure_panel(product)
     partner = subs.lock_partner_row(db, partner_id)
     taken = db.scalar(
         select(Subscription.id).where(Subscription.product_id == product.id, Subscription.username == username)
@@ -1356,15 +1351,19 @@ def perform_create(
     attention = _attention_create(db, product.id, username)
     if attention is not None:
         raise AppError(ATTENTION.format(id=attention.id), 409)
+    policy = resolve_policy(db, product, partner, lock=True)
+    consent.check_policy(db, policy)
+    subs._ensure_panel(product)
+    cap, end, days = subs.resolve_create_order(policy, traffic_cap_gb, end_date, now)
     # This preliminary read precedes a commit that releases locks for panel I/O.
     # Do not create a credit row before the final consent check.
     credit_gb, credit_days = subs.read_credit(db, partner.id, product.id)
     charge = subs.quote_charge(
-        cap, days, credit_gb, credit_days, product.price_per_gb, product.price_per_day
+        cap, days, credit_gb, credit_days, policy.price_per_gb, policy.price_per_day
     )
     if charge.toman > int(partner.balance_toman):
         # A changed quote requires review. A wallet-only shortfall keeps its existing error.
-        consent.check(db, product.id, None, _dump_charge(charge))
+        consent.check(db, product.id, None, _dump_charge(charge), policy)
         raise AppError("موجودی تومان یا اعتبار این محصول کافی نیست")
     plan_id = int(product.plan_id)
     _release_lock(db)
@@ -1393,11 +1392,15 @@ def perform_create(
     attention = _attention_create(db, product.id, username)
     if attention is not None:
         raise AppError(ATTENTION.format(id=attention.id), 409)
+    policy = resolve_policy(db, product, partner, lock=True)
+    consent.check_policy(db, policy)
+    subs._ensure_panel(product)
+    cap, end, days = subs.resolve_create_order(policy, traffic_cap_gb, end_date, now)
     credit = subs.lock_credit(db, partner.id, product.id)
     charge = subs.quote_charge(
-        cap, days, credit.credit_gb, credit.credit_days, product.price_per_gb, product.price_per_day
+        cap, days, credit.credit_gb, credit.credit_days, policy.price_per_gb, policy.price_per_day
     )
-    authorization = consent.check(db, product.id, None, _dump_charge(charge))
+    authorization = consent.check(db, product.id, None, _dump_charge(charge), policy)
     if charge.toman > int(partner.balance_toman):
         raise AppError("موجودی تومان یا اعتبار این محصول کافی نیست")
     subs._take_charge(partner, credit, charge)
@@ -1471,31 +1474,48 @@ def perform_increase(
     if resumed is not None:
         return resumed["sub"], resumed["charge"]
     subs._ensure_panel(sub.product)
-    subs._resolve_increase(sub, traffic_cap_gb, end_date, now)
+    _, _, need_gb, days, _, _ = subs._resolve_increase(sub, traffic_cap_gb, end_date, now)
+    policy = resolve_policy(db, sub.product, sub.partner)
+    consent.check_policy(db, policy)
+    ensure_operation(policy, "increase", gb_changed=need_gb > 0, days_changed=days > 0, actor_type=actor.type)
     _domain, plan_id = subs.panel_identity(sub, sub.product)
+    v2_user_id = int(sub.v2_user_id)
+    info = None
     _release_lock(db)
     try:
         _call_panel(gateway, "get_plan", plan_id)
+        if need_gb > 0:
+            info = _call_panel(gateway, "get_user_info", v2_user_id)
     except Exception as exc:
         _guard_pre_money(exc)
     sub = subs.lock_subscription(db, sub_id, partner_id)
     resumed = _resume_sub(db, sub.id, gateway, kind="increase", traffic_cap_gb=traffic_cap_gb, end_date=end_date, bounds=True)
     if resumed is not None:
         return resumed["sub"], resumed["charge"]
-    new_cap, new_exp, need_gb, days, _base, _end = subs._resolve_increase(sub, traffic_cap_gb, end_date, now)
+    partner = subs.lock_partner_row(db, sub.partner_id)
+    policy = resolve_policy(db, sub.product, partner, lock=True)
+    consent.check_policy(db, policy)
+    raw_used = subs.verified_used_bytes(sub, info) if info is not None else None
+    try:
+        new_cap, new_exp, need_gb, days, _base, _end, remaining_bytes, remaining_days = subs.resolve_increase_order(
+            sub, policy, traffic_cap_gb, end_date, now, raw_used)
+    except AppError as exc:
+        if db.info.get("financial_consent") is not None and exc.status_code < 500:
+            raise consent.conflict() from exc
+        raise
     old_cap = qgb(sub.traffic_cap_gb)
     old_exp = int(sub.expired_at)
-    partner = subs.lock_partner_row(db, sub.partner_id)
     credit = subs.lock_credit(db, partner.id, sub.product_id)
     charge = subs.quote_charge(
-        need_gb, days, credit.credit_gb, credit.credit_days, sub.product.price_per_gb, sub.product.price_per_day
+        need_gb, days, credit.credit_gb, credit.credit_days, policy.price_per_gb, policy.price_per_day
     )
-    authorization = consent.check(db, sub.product_id, sub, _dump_charge(charge))
+    authorization = consent.check(db, sub.product_id, sub, _dump_charge(charge), policy)
     subs._take_charge(partner, credit, charge)
     sub.traffic_cap_gb = new_cap
     sub.expired_at = new_exp
     sub.updated_at = utcnow()
-    subs._charge_ledgers(db, partner.id, sub.product_id, sub.id, charge, "increase", actor)
+    ledger_rows = subs._charge_ledgers(db, partner.id, sub.product_id, sub.id, charge, "increase", actor)
+    db.flush()
     data = _base_payload(
         actor,
         sub.product,
@@ -1506,6 +1526,9 @@ def perform_increase(
         old_expired_at=old_exp,
         new_expired_at=int(new_exp),
         charge=_dump_charge(charge),
+        charge_ledger_ids=[row.id for row in ledger_rows],
+        remaining_after_bytes=remaining_bytes,
+        remaining_after_days=remaining_days,
         subscription_id=sub.id,
     )
     op = PanelOperation(
@@ -1550,17 +1573,19 @@ def perform_decrease(
     if resumed is not None:
         return resumed["sub"], resumed["gb_back"], resumed["days_back"]
     subs._ensure_panel(sub.product)
-    needs_usage = traffic_cap_gb is not None and qgb(traffic_cap_gb) < qgb(sub.traffic_cap_gb)
+    needs_usage = traffic_cap_gb is not None and subs._check_cap(traffic_cap_gb) < qgb(sub.traffic_cap_gb)
+    policy = resolve_policy(db, sub.product, sub.partner)
+    consent.check_policy(db, policy)
+    ensure_operation(policy, "decrease", gb_changed=needs_usage, days_changed=bool(end_date), actor_type=actor.type)
     if not needs_usage:
         subs._resolve_decrease(sub, traffic_cap_gb, end_date, now, None)
     v2_user_id = int(sub.v2_user_id)
     _domain, plan_id = subs.panel_identity(sub, sub.product)
     _release_lock(db)
-    used_bytes = None
+    info = None
     try:
         if needs_usage:
             info = _call_panel(gateway, "get_user_info", v2_user_id)
-            used_bytes = subs.used_bytes_of(info)
         _call_panel(gateway, "get_plan", plan_id)
     except Exception as exc:
         _guard_pre_money(exc)
@@ -1568,15 +1593,19 @@ def perform_decrease(
     resumed = _resume_sub(db, sub.id, gateway, kind="decrease", traffic_cap_gb=traffic_cap_gb, end_date=end_date, bounds=True)
     if resumed is not None:
         return resumed["sub"], resumed["gb_back"], resumed["days_back"]
-    if traffic_cap_gb is not None and qgb(traffic_cap_gb) < qgb(sub.traffic_cap_gb) and used_bytes is None:
+    needs_usage = traffic_cap_gb is not None and subs._check_cap(traffic_cap_gb) < qgb(sub.traffic_cap_gb)
+    if needs_usage and info is None:
         info = _call_panel(gateway, "get_user_info", sub.v2_user_id)
-        used_bytes = subs.used_bytes_of(info)
+    used_bytes = subs.verified_used_bytes(sub, info) if needs_usage else None
+    partner = subs.lock_partner_row(db, sub.partner_id)
+    policy = resolve_policy(db, sub.product, partner, lock=True)
+    consent.check_policy(db, policy)
+    ensure_operation(policy, "decrease", gb_changed=needs_usage, days_changed=bool(end_date), actor_type=actor.type)
     new_cap, new_exp, gb_back, days_back = subs._resolve_decrease(sub, traffic_cap_gb, end_date, now, used_bytes)
     used = subs.bytes_to_gb(used_bytes) if used_bytes is not None else None
     old_cap = qgb(sub.traffic_cap_gb)
     old_exp = int(sub.expired_at)
-    partner = subs.lock_partner_row(db, sub.partner_id)
-    authorization = consent.check(db, sub.product_id, sub, _refund_terms(gb_back, days_back, used))
+    authorization = consent.check(db, sub.product_id, sub, _refund_terms(gb_back, days_back, used), policy)
     sub.traffic_cap_gb = new_cap
     sub.expired_at = new_exp
     sub.updated_at = utcnow()
@@ -1638,6 +1667,9 @@ def perform_delete(
     if resumed is not None:
         return resumed
     subs._ensure_panel(sub.product)
+    policy = resolve_policy(db, sub.product, sub.partner)
+    consent.check_policy(db, policy)
+    ensure_operation(policy, "delete", actor_type=actor.type)
     v2_user_id = int(sub.v2_user_id)
     _release_lock(db)
     try:
@@ -1648,12 +1680,15 @@ def perform_delete(
     resumed = _resume_sub(db, sub.id, gateway, kind="delete")
     if resumed is not None:
         return resumed
-    used = subs.used_gb_of(info)
+    used = subs.bytes_to_gb(subs.verified_used_bytes(sub, info))
     now_ts = int(subs.now_tehran(now).timestamp())
     left = subs.days_left(int(sub.expired_at), now_ts)
     gb_back, days_back = subs.refund_delete(sub.traffic_cap_gb, used, left)
     partner = subs.lock_partner_row(db, sub.partner_id)
-    authorization = consent.check(db, sub.product_id, sub, _refund_terms(gb_back, days_back, used))
+    policy = resolve_policy(db, sub.product, partner, lock=True)
+    consent.check_policy(db, policy)
+    ensure_operation(policy, "delete", actor_type=actor.type)
+    authorization = consent.check(db, sub.product_id, sub, _refund_terms(gb_back, days_back, used), policy)
     data = _base_payload(
         actor,
         sub.product,
@@ -1701,6 +1736,9 @@ def perform_reset(
     if resumed is not None:
         return resumed
     subs._ensure_panel(sub.product)
+    policy = resolve_policy(db, sub.product, sub.partner)
+    consent.check_policy(db, policy)
+    ensure_operation(policy, "reset_traffic", actor_type=actor.type)
     _domain, plan_id = subs.panel_identity(sub, sub.product)
     v2_user_id = int(sub.v2_user_id)
     _release_lock(db)
@@ -1726,22 +1764,25 @@ def perform_reset(
         if _moment(sub.updated_at) != stamp:
             _release_lock(db)
             continue
-        raw_used = subs.used_bytes_of(info)
+        raw_used = subs.verified_used_bytes(sub, info)
         if raw_used <= 0:
             if db.info.get("financial_consent") is not None:
                 raise consent.conflict()
             raise AppError("مصرفی برای ریست وجود ندارد")
         used = subs.bytes_to_gb(raw_used)
-        cost = reset_cost_toman(raw_used, sub.product.price_per_gb)
         partner = subs.lock_partner_row(db, sub.partner_id)
+        policy = resolve_policy(db, sub.product, partner, lock=True)
+        consent.check_policy(db, policy)
+        ensure_operation(policy, "reset_traffic", actor_type=actor.type)
+        cost = reset_cost_toman(raw_used, policy.price_per_gb)
         if cost > int(partner.balance_toman):
             raise AppError("موجودی تومان برای ریست ترافیک کافی نیست")
         authorization = consent.check(db, sub.product_id, sub, dict(
             _dump_charge(subs.quote_charge(used, 0, 0, 0, 0, 0)),
             toman=cost, used_gb=dec_str(used),
-        ))
+        ), policy)
         partner.balance_toman = int(partner.balance_toman) - cost
-        subs._ledger(
+        ledger_row = subs._ledger(
             db,
             partner_id=partner.id,
             asset="toman",
@@ -1751,6 +1792,7 @@ def perform_reset(
             reason="reset_traffic",
             actor=actor,
         )
+        db.flush()
         sub.updated_at = utcnow()
         data = _base_payload(
             actor,
@@ -1759,6 +1801,7 @@ def perform_reset(
             **authorization,
             v2_user_id=int(sub.v2_user_id),
             cost=int(cost),
+            charge_ledger_ids=[ledger_row.id] if ledger_row is not None else [],
             used_gb=dec_str(used),
             subscription_id=sub.id,
             raw_before=int(raw_used),
@@ -1834,7 +1877,7 @@ def _shown_error(op: PanelOperation) -> str | None:
 
 def operation_view(op: PanelOperation) -> dict:
     # Explicit allow-list: payloads also hold subscribe links and panel identifiers.
-    data = _loads(op)
+    data = {} if op.kind == "partner_ban" else _loads(op)
     charge = data.get("charge") if isinstance(data.get("charge"), dict) else {}
     refund_state = None
     if _deferred_refund(data):
@@ -1873,7 +1916,10 @@ def list_operations(db: Session, status: str | None = None, limit: int = 50) -> 
     allowed = {"pending", "attention", "failed", "completed", "closed"}
     if status is not None and status not in allowed:
         raise AppError("وضعیت نامعتبر است")
-    query = select(PanelOperation).order_by(PanelOperation.id.desc()).limit(min(max(int(limit), 1), 100))
+    # Completed nonfinancial events feed subscription timelines, not the
+    # financial recovery screen. They are never pending/replayable intents.
+    query = select(PanelOperation).where(PanelOperation.kind.notin_(("ban", "unban", "reset_link"))) \
+        .order_by(PanelOperation.id.desc()).limit(min(max(int(limit), 1), 100))
     if status is not None:
         query = query.where(PanelOperation.status == status)
     return [operation_view(row) for row in db.scalars(query).all()]
@@ -1998,6 +2044,8 @@ def resolve_attention(
     op = db.get(PanelOperation, op_id)
     if op is None:
         raise AppError("عملیات پیدا نشد", 404)
+    if op.kind == "partner_ban":
+        raise AppError("این عملیات از صفحهٔ همان همکار ادامه پیدا می‌کند", 409)
     if op.status != "attention":
         raise AppError("این عملیات در وضعیت بررسی نیست")
     if seen_updated_at is not None and seen_updated_at != _moment_text(op.updated_at):
@@ -2094,7 +2142,9 @@ def resolve_attention(
 def reconcile_pending(db: Session, gateway_factory) -> int:
     subs = _subs()
     ids = list(
-        db.scalars(select(PanelOperation.id).where(PanelOperation.status == "pending").order_by(PanelOperation.id)).all()
+        db.scalars(select(PanelOperation.id).where(
+            PanelOperation.status == "pending", PanelOperation.kind != "partner_ban",
+        ).order_by(PanelOperation.id)).all()
     )
     done = 0
     for op_id in ids:
@@ -2102,16 +2152,6 @@ def reconcile_pending(db: Session, gateway_factory) -> int:
         if op is None or op.status != "pending":
             continue
         gateway = None
-        if op.kind == "partner_ban":
-            from app.services.partner_ban import drive_partner_ban
-
-            try:
-                drive_partner_ban(db, op_id, gateway_factory)
-                done += 1
-            except AppError as exc:
-                db.rollback()
-                logger.warning("بازیابی عملیات %s: %s", op_id, _err(exc))
-            continue
         try:
             product = subs.load_product(db, op.product_id)
         except AppError as exc:
