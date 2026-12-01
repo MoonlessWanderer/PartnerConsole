@@ -154,6 +154,9 @@ pp_write_service_identity() {
 pp_clear_service_identity() {
   local name="$1"
   rm -f "$PP_ROOT/runtime/pids/${name}.pid" "$(pp_service_file "$name")"
+  if [[ "$name" == partner-ban ]]; then
+    rm -f "$PP_ROOT/runtime/pids/partner-ban.ready"
+  fi
 }
 
 pp_cwd_in_install() {
@@ -181,6 +184,32 @@ pp_leader_matches() {
   local name="$1"
   pp_load_service_identity "$name" || return 1
   pp_pid_in_service "$name" "$PP_ID_PID" "${2:-}"
+}
+
+pp_partner_ban_ready() {
+  local file="$PP_ROOT/runtime/pids/partner-ban.ready" pid parent state
+  local -a record
+  [[ -f "$file" && ! -L "$file" && "$(stat -c '%u:%a' "$file")" == "$(id -u):600" ]] || return 1
+  mapfile -t -n 3 record < "$file" || return 1
+  [[ "${#record[@]}" == 2 && "${record[0]}" =~ ^pid=[1-9][0-9]*$ &&
+     "${record[1]}" =~ ^starttime=[0-9]+$ ]] || return 1
+  pid="${record[0]#*=}"
+  pp_leader_matches partner-ban || return 1
+  parent="$PP_ID_PID"
+  pp_pid_in_service partner-ban "$pid" || return 1
+  state="$(pp_stat_field "$pid" 1)" || return 1
+  [[ "$PP_ID_PID" == "$parent" && "$(pp_stat_field "$pid" 2)" == "$parent" &&
+     "$(pp_stat_field "$pid" 20)" == "${record[1]#*=}" && ! "$state" =~ ^[ZXTt]$ ]]
+}
+
+pp_wait_for_partner_ban_ready() {
+  local attempt
+  for ((attempt=0; attempt<30; attempt++)); do
+    pp_leader_matches partner-ban || return 1
+    if pp_partner_ban_ready; then return 0; fi
+    sleep 1
+  done
+  return 1
 }
 
 # The management launcher has permission to see every socket owner. Require

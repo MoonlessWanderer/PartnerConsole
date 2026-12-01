@@ -124,7 +124,7 @@ curl -fsS http://127.0.0.1:8741/api/health
 curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3741/
 ```
 
-Expect `{"ok": true}` from the API and HTTP `200` from the web application. These checks do not recheck the database connection after startup. Use `bash stop.sh`, `bash restart.sh`, and `bash status.sh` to manage the processes. Both installations would need ports `8741` and `3741`; stop the first installation before starting the second.
+Expect `{"ok": true}` from the API and HTTP `200` from the web application. For launcher-managed installs, `bash status.sh` also checks readiness of the partner blocking worker and exits nonzero when the install is unhealthy. Start waits for the worker to complete a successful database iteration. Use `bash stop.sh` and `bash restart.sh` to manage the processes. Both installations would need ports `8741` and `3741`; stop the first installation before starting the second.
 
 The `bash scripts/render-host-templates.sh` command generates files only. To start the application at boot, install and enable the generated systemd units. To expose it over HTTPS, configure Nginx with the actual hostname and certificate paths. Keep the application ports on loopback.
 

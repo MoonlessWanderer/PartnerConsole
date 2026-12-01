@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 python="${1:?Pass the executable for the installed Python virtual environment.}"
+shift
 child=
 stopping=0
 
@@ -13,7 +14,7 @@ request_stop() {
 trap request_stop TERM INT
 
 while (( !stopping )); do
-  "$python" -m app.partner_ban_worker &
+  "$python" -m app.partner_ban_worker "$@" &
   child=$!
   if (( stopping )); then request_stop; fi
   if wait "$child"; then code=0; else code=$?; fi

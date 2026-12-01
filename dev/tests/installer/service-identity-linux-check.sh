@@ -40,7 +40,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$PP_ROOT"/{scripts,config,.next,backend/.venv/bin,node_modules/.bin}
 cp "$repo"/{partnerconsole,start,stop,restart,status,install}.sh "$PP_ROOT/"
-cp "$repo/scripts"/{common,backup,bootstrap,domain}.sh "$PP_ROOT/scripts/"
+cp "$repo/scripts"/{common,backup,bootstrap,domain,run-partner-ban-worker}.sh "$PP_ROOT/scripts/"
 chmod -R u=rwX,go=rX "$PP_ROOT"
 for folder in runtime logs backups data; do
   install -d -o ppv1 -m700 "$PP_ROOT/$folder"
@@ -89,8 +89,27 @@ FixtureServer(("127.0.0.1", 8741 if role == "api" else 3741), Handler).serve_for
 PY
 cat > "$PP_ROOT/backend/.venv/bin/python" <<'EOF'
 #!/bin/bash
-if [[ "$1" == -c ]]; then printf '%s\n' "$PWD/backend/.venv"; else exec python3 "$PWD/listener.py" api; fi
+if [[ "$1" == -c ]]; then
+  printf '%s\n' "$PWD/backend/.venv"
+elif [[ "$2" == app.partner_ban_worker ]]; then
+  exec python3 "$PWD/worker-fixture.py" "$4"
+else
+  exec python3 "$PWD/listener.py" api
+fi
 EOF
+cat > "$PP_ROOT/worker-fixture.py" <<'PY'
+from os import getpid
+from pathlib import Path
+from time import sleep
+import sys
+
+marker = Path(sys.argv[1])
+start = Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19]
+marker.touch(mode=0o600)
+marker.write_text(f'pid={getpid()}\nstarttime={start}\n')
+while True:
+    sleep(1)
+PY
 cat > "$PP_ROOT/node_modules/.bin/next" <<'EOF'
 #!/bin/bash
 exec python3 "$PWD/listener.py" web
@@ -156,6 +175,17 @@ single web
 expect_state 0 'root recognizes Web only under ppv1'
 start_app
 expect_state 0 'root recognizes both services'
+worker_marker="$PP_ROOT/runtime/pids/partner-ban.ready"
+worker_pid="$(sed -n 's/^pid=//p' "$worker_marker")"
+[[ "$worker_pid" =~ ^[1-9][0-9]*$ ]] || fail 'missing worker PID'
+runuser -u ppv1 -- bash "$PP_ROOT/status.sh" | grep -Fx 'health: ok'
+kill -STOP "$worker_pid"
+worker_status=0
+worker_output="$(runuser -u ppv1 -- bash "$PP_ROOT/status.sh")" || worker_status=$?
+kill -CONT "$worker_pid"
+[[ "$worker_status" == 1 && "$worker_output" == *'health: degraded; partner blocking worker is not ready'* ]] ||
+  fail 'a live supervisor concealed a stopped worker'
+runuser -u ppv1 -- bash "$PP_ROOT/status.sh" | grep -Fx 'health: ok'
 
 api_identity="$PP_ROOT/runtime/pids/api.id"
 cp -p "$api_identity" "$work/identity"
