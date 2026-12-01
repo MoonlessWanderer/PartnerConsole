@@ -259,7 +259,8 @@ pp_backup_accept() {
 
 pp_backup_versions() {
   printf '%s\n' 0001_initial 0002_panel_operations 0003_operation_lease 0004_subscription_identity \
-    0005_security_state 0006_product_policy 0007_account_sessions 0008_notifications 0009_account_notices
+    0005_security_state 0006_product_policy 0007_account_sessions 0008_notifications 0009_account_notices \
+    0010_partner_ban_jobs 0011_partner_ban_review 0012_presence_cache 0013_split_blocking
 }
 
 pp_backup_known_version() {

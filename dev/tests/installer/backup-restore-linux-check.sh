@@ -123,7 +123,7 @@ broken="$app/backups/partnerconsole-20000101T000000Z.sql"
 { cat "$app/backups/$backup_name"; printf 'INSERT INTO pc_missing_table VALUES (1);\n'; } > "$broken"
 record_checksum "$broken" 20000101T000000Z
 restore "$(list_index "$(basename "$broken")")" "$work/restore-broken" && fail 'a dump that fails to import was restored'
-grep -Fq 'The trial import failed. The main database was not changed.' "$work/restore-broken" || { cat "$work/restore-broken" >&2; fail 'trial import failure message'; }
+grep -Fq 'The trial import did not finish. The main database was not changed by this command.' "$work/restore-broken" || { cat "$work/restore-broken" >&2; fail 'trial import failure message'; }
 db_state | cmp -s - "$work/state-changed" || fail 'a failed trial import changed the main database'
 if trial_left; then fail 'the trial database or account was left behind'; fi
 ok 'a dump that fails to import stops at the trial import and leaves the main database unchanged'

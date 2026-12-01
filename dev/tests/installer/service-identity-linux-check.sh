@@ -153,6 +153,8 @@ runuser -u ppv1 -- env PATH="$work/slow-bin:$PATH" bash -c '
   pp_load_env_file config/api.env
   pp_launch_service api python3 "$PP_ROOT/listener.py" api
 ' bash "$PP_ROOT"
+# ShellCheck 0.9 still resolves the later domain curl fixture through `command`.
+# shellcheck disable=SC2218
 command curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8741/ >/dev/null
 expect_state 0 'identity is recorded after a delayed setsid'
 stop_app
@@ -219,6 +221,7 @@ echo 'ok Backup guards for running, unknown and stopped'
 
 ( cd "$PP_ROOT"; export CORS_ORIGINS=https://other.example.test; exec setsid python3 "$PP_ROOT/listener.py" api ) &
 foreign=$!
+# shellcheck disable=SC2218
 command curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8741/api/health >/dev/null
 expect_state 2 'unrecorded foreign listener'
 printf 'pid=%s\nstarttime=%s\nuid=%s\npgid=%s\n' "$foreign" "$(pp_stat_field "$foreign" 20)" "$(id -u)" "$foreign" > "$api_identity"
