@@ -68,6 +68,9 @@ restore() {
 list_index() {
   bash "$app/scripts/backup.sh" list | awk -v name="$1" 'NR > 1 {i++; if ($1 == name) print i}'
 }
+list_dumps() {
+  find "$app/backups" -maxdepth 1 -name 'partnerconsole-*.sql' -printf '%f\n' | LC_ALL=C sort
+}
 trial_left() {
   [[ -n "$(root_sql "SHOW DATABASES LIKE 'partnerconsole_restore_check'")$(root_sql "SELECT user FROM mysql.user WHERE user='pc_restore_check'")" ]]
 }
@@ -91,9 +94,12 @@ PY
 )"
 [[ -n "$expected_revision" && "$(root_sql 'SELECT version_num FROM partnerconsole.alembic_version')" == "$expected_revision" ]] \
   || fail 'database revision does not match the installed migration head before backup'
+list_dumps > "$work/dumps-before-backup"
 /usr/local/bin/partnerconsole backup > "$work/backup.log" 2>&1 || fail "official Backup: $(tail -n 5 "$work/backup.log")"
-mapfile -t dumps < <(find "$app/backups" -maxdepth 1 -name 'partnerconsole-*.sql' -printf '%f\n' | sort)
-[[ "${#dumps[@]}" == 1 ]] || fail 'Backup did not write exactly one dump'
+list_dumps > "$work/dumps-after-backup"
+[[ -z "$(LC_ALL=C comm -23 "$work/dumps-before-backup" "$work/dumps-after-backup")" ]] || fail 'Backup removed an existing dump'
+mapfile -t dumps < <(LC_ALL=C comm -13 "$work/dumps-before-backup" "$work/dumps-after-backup")
+[[ "${#dumps[@]}" == 1 ]] || fail 'Backup did not add exactly one new dump'
 backup_name="${dumps[0]}"
 [[ "$(stat -c '%u:%a' "$app/backups/$backup_name" "$app/backups/$backup_name.sha256" | sort -u)" == 0:600 ]] || fail 'backup files are not root:0600'
 bash "$app/scripts/backup.sh" list | grep -Eq "^$backup_name .* database valid$" || fail 'the backup checksum is not valid'
@@ -131,14 +137,16 @@ grep -Fq 'The checksum does not match. The file was not restored.' "$work/restor
 db_state | cmp -s - "$work/state-changed" || fail 'a checksum mismatch changed the main database'
 ok 'a dump changed after its checksum is refused before any import'
 
-protective_before="$(find "$app/backups" -maxdepth 1 -name 'partnerconsole-20[1-9]*.sql' | wc -l)"
+list_dumps > "$work/dumps-before-restore"
 restore "$(list_index "$backup_name")" "$work/restore-good" || { cat "$work/restore-good" >&2; fail 'official Full Restore'; }
 grep -Fq 'Restore finished.' "$work/restore-good" || fail 'Restore did not report success'
 db_state | cmp -s - "$work/state-backup" || { diff <(db_state) "$work/state-backup" >&2 || true; fail 'restored data differs from the backup'; }
 if trial_left; then fail 'the trial database or account was left behind after Restore'; fi
-newest="$(find "$app/backups" -maxdepth 1 -name 'partnerconsole-20[1-9]*.sql' -printf '%f\n' | sort | tail -n 1)"
-[[ "$(find "$app/backups" -maxdepth 1 -name 'partnerconsole-20[1-9]*.sql' | wc -l)" -gt "$protective_before" ]] || fail 'Restore took no protective backup'
-grep -Fq "'restore-mutation'" "$app/backups/$newest" || fail 'the protective backup does not hold the data from before Restore'
+list_dumps > "$work/dumps-after-restore"
+[[ -z "$(LC_ALL=C comm -23 "$work/dumps-before-restore" "$work/dumps-after-restore")" ]] || fail 'Restore removed an existing dump'
+mapfile -t protective_dumps < <(LC_ALL=C comm -13 "$work/dumps-before-restore" "$work/dumps-after-restore")
+[[ "${#protective_dumps[@]}" == 1 ]] || fail 'Restore did not take exactly one protective backup'
+grep -Fq "'restore-mutation'" "$app/backups/${protective_dumps[0]}" || fail 'the protective backup does not hold the data from before Restore'
 [[ "$(purchase_count)" == 1 ]] || fail 'browser purchase ledger after Restore'
 [[ "$(root_sql "SELECT note FROM partnerconsole.subscriptions WHERE username = 'fixture_after_update'")" == \
   'Training checklist: CREATE DATABASE is a SQL term.' ]] || fail 'quoted note did not survive restore'
