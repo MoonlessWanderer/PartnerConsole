@@ -122,7 +122,7 @@ source "$PP_ROOT/scripts/common.sh"
 
 expect_state() {
   local result=0
-  app_running || result=$?
+  app_running "${3:-}" || result=$?
   [[ "$result" == "$1" ]] || fail "$2: expected state $1 but got $result"
   printf 'ok %s\n' "$2"
 }
@@ -137,7 +137,7 @@ single() {
   ' bash "$PP_ROOT" "$1"
   local port=8741
   [[ "$1" == api ]] || port=3741
-  curl -fsS --retry 12 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$port/" >/dev/null
+  command curl -fsS --retry 12 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$port/" >/dev/null
 }
 
 expect_state 1 'both services stopped'
@@ -153,8 +153,7 @@ runuser -u ppv1 -- env PATH="$work/slow-bin:$PATH" bash -c '
   pp_load_env_file config/api.env
   pp_launch_service api python3 "$PP_ROOT/listener.py" api
 ' bash "$PP_ROOT"
-# shellcheck disable=SC2218
-curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8741/ >/dev/null
+command curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8741/ >/dev/null
 expect_state 0 'identity is recorded after a delayed setsid'
 stop_app
 expect_state 1 'the delayed setsid launch stopped cleanly'
@@ -214,15 +213,13 @@ if stop_app; then fail 'unsafe Stop was allowed'; fi
 kill -0 "$legitimate" || fail 'valid process signalled during unsafe Stop'
 cp -p "$work/identity" "$api_identity"
 stop_app
-# The installer defined the real Backup function when sourced. The Update fixture replaces it later.
-# shellcheck disable=SC2218
 backup_app
 [[ "$(cat "$work/events")" == backup ]] || fail 'stopped Backup did not reach its entry point'
 echo 'ok Backup guards for running, unknown and stopped'
 
 ( cd "$PP_ROOT"; export CORS_ORIGINS=https://other.example.test; exec setsid python3 "$PP_ROOT/listener.py" api ) &
 foreign=$!
-curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8741/api/health >/dev/null
+command curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8741/api/health >/dev/null
 expect_state 2 'unrecorded foreign listener'
 printf 'pid=%s\nstarttime=%s\nuid=%s\npgid=%s\n' "$foreign" "$(pp_stat_field "$foreign" 20)" "$(id -u)" "$foreign" > "$api_identity"
 printf '%s\n' "$foreign" > "$PP_ROOT/runtime/pids/api.pid"
@@ -244,8 +241,9 @@ release_already_current() { return 1; }
 reject_local_changes() { :; }
 ensure_user() { :; }
 install_deps() { :; }
-backup_app() {
-  expect_state 1 'Update stopped the workers before backup'
+run_root_script() {
+  [[ "$1" == "$PP_ROOT/scripts/backup.sh" && "$2" == create ]] || fail 'Update did not request a backup'
+  expect_state 1 'Update stopped the workers before backup' "$PP_ROOT/.release/incoming/scripts/common.sh"
   echo backup >> "$work/update-events"
 }
 deploy_fetched() {
@@ -271,7 +269,7 @@ if [[ -n "$baseline_common" ]]; then cp "$baseline_common" "$PP_ROOT/scripts/com
 update_app
 pp_load_service_identity api
 [[ "$PP_ID_PID" != "$old" ]] || fail 'running Update did not restart the API'
-cors_status="$(curl -fsS -o /dev/null -w '%{http_code}' -X OPTIONS -H 'Origin: https://console.example.test' http://127.0.0.1:8741/api/admin/auth/login)"
+cors_status="$(command curl -fsS -o /dev/null -w '%{http_code}' -X OPTIONS -H 'Origin: https://console.example.test' http://127.0.0.1:8741/api/admin/auth/login)"
 [[ "$cors_status" == 200 ]] || fail 'new environment did not reach the API'
 expect_state 0 'Update restarted the real processes with the new environment'
 

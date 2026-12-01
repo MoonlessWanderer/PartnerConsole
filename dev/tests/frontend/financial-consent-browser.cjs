@@ -262,6 +262,7 @@ async function repricePurchase(page, context, owner, product, snapshot) {
   };
 
   const nav = (name) => page.locator("aside").getByRole("link", { name, exact: true });
+  const homeSummary = "/api/partner/home-summary";
   const readPage = async (link, path, apiPath) => {
     const pending = page.waitForResponse(result => {
       const url = new URL(result.url());
@@ -281,7 +282,7 @@ async function repricePurchase(page, context, owner, product, snapshot) {
   const initialList = await readPage(nav("اشتراک‌ها"), "/partner/subscriptions", route);
   assert.deepEqual(initialList.items, []);
   await page.getByText("اشتراکی ندارید.", { exact: true }).waitFor();
-  const initialDashboard = await readPage(nav("داشبورد"), "/partner", "/api/partner/dashboard");
+  const initialDashboard = await readPage(nav("داشبورد"), "/partner", homeSummary);
   assert.equal(initialDashboard.balance_toman, initial.first.wallet);
   await wallet.waitFor();
   assert.equal(await wallet.textContent(), "۱۰۰,۰۰۰ تومان");
@@ -387,7 +388,7 @@ async function repricePurchase(page, context, owner, product, snapshot) {
 
   const observed = {};
   checks.push({ finding: "post-purchase-sync", observed });
-  const dashboard = await readPage(nav("داشبورد"), "/partner", "/api/partner/dashboard");
+  const dashboard = await readPage(nav("داشبورد"), "/partner", homeSummary);
   await wallet.waitFor();
   observed.dashboard = { apiWallet: dashboard.balance_toman, wallet: await wallet.textContent() };
   assert.equal(dashboard.balance_toman, settled.first.wallet, "dashboard API returned a stale wallet balance");

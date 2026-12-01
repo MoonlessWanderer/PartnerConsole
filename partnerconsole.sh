@@ -1246,16 +1246,17 @@ update_app() {
   fi
   reject_local_changes "$(current_commit || true)" "$commit"
   fetch_release_package "${BASH_SOURCE[0]}" "$archive" || return 1
-  app_running "$APP_ROOT/.release/incoming/scripts/common.sh" || service_state=$?
+  local incoming_common="$APP_ROOT/.release/incoming/scripts/common.sh"
+  app_running "$incoming_common" || service_state=$?
   [[ "$service_state" -lt 2 ]] || die "Cannot verify the application processes and ports. Update stopped."
   ensure_user
   install_deps
   if [[ "$service_state" == 0 ]]; then
-    PP_ROOT="$APP_ROOT" stop_app || die "Could not stop the application before Update."
+    PP_ROOT="$APP_ROOT" stop_app "$incoming_common" || die "Could not stop the application before Update."
   fi
   (
     unset DATABASE_URL
-    PP_ROOT="$APP_ROOT" backup_app
+    PP_ROOT="$APP_ROOT" backup_app "$incoming_common"
   ) || die "Database backup failed. Update stopped before replacing the release or migrating the database."
   deploy_fetched "$commit" upgrade
   install_launcher
@@ -1392,7 +1393,7 @@ start_app() {
 stop_app() {
   assert_runtime_locked
   local service_state=0
-  app_running || service_state=$?
+  app_running "${1:-}" || service_state=$?
   [[ "$service_state" -lt 2 ]] || { log "Cannot verify the application processes and ports. Stop refused."; return 1; }
   run_app stop.sh
 }
@@ -1421,7 +1422,7 @@ logs_app() {
 backup_app() {
   assert_runtime_locked
   local service_state=0
-  app_running || service_state=$?
+  app_running "${1:-}" || service_state=$?
   case "$service_state" in
     0) die "Stop the app before taking a backup." ;;
     1) ;;
