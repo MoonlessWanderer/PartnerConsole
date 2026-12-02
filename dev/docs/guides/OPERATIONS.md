@@ -1,12 +1,16 @@
 # اجرا، نگهداری و بازگشت
 
-منطق مالی، journal، pending، attention، lease و recovery عوض نشده است. worker در `ENVIRONMENT=production` مهاجرت نمی‌کند. قبل از bootstrap هر دو فرآیند باید ایستاده باشند.
+منطق مالی، journal، pending، attention، lease و recovery عوض نشده است. worker در `ENVIRONMENT=production` مهاجرت نمی‌کند. پیش از bootstrap، فرایندهای API، وب و worker مسدودسازی اشتراک‌ها را متوقف کنید.
 
-Head مهاجرت `0009_account_notices` است:
+آخرین مهاجرت در `v1.1.8`، `0013_split_blocking` است.
 
-`0001_initial` → `0002_panel_operations` → `0003_operation_lease` → `0004_subscription_identity` → `0005_security_state` → `0006_product_policy` → `0007_account_sessions` → `0008_notifications` → `0009_account_notices`
+`0001_initial` → `0002_panel_operations` → `0003_operation_lease` → `0004_subscription_identity` → `0005_security_state` → `0006_product_policy` → `0007_account_sessions` → `0008_notifications` → `0009_account_notices` → `0010_partner_ban_jobs` → `0011_partner_ban_review` → `0012_presence_cache` → `0013_split_blocking`
 
-مهاجرت‌های جدید افزایشی‌اند: سیاست محصول، ارتباط همکار–محصول، الگو، نشست/ورود واقعی و اعلان؛ دارایی و هویت تاریخی قبلی تغییر نمی‌کنند. Downgrade داده‌های جدید را حذف می‌کند و روش بازگشت نیست. `alembic stamp` و ویرایش دستی revision ممنوع است مگر طرح جداگانه‌ای روی نسخهٔ آزمایشی تأیید شده باشد. پیش از ارتقا پشتیبان قابل بازیابی روی مقصد جدا تهیه کنید. پس از ارتقا به دلیل نبود رکورد نشست پایدار برای JWTهای قدیمی، یک بار ورود مجدد لازم است؛ نشست یا تاریخچهٔ ساختگی backfill نمی‌شود.
+پس از ارتقا به `v1.1.8`، ستون `version_num` در جدول `alembic_version` باید `0013_split_blocking` را نشان دهد. هنگام بررسی پایگاه بازیابی‌شده، شمارهٔ مهاجرت را با نسخه‌ای مقایسه کنید که بکاپ را ساخته است. بکاپ پیش از ارتقا می‌تواند شمارهٔ پایین‌تری داشته باشد.
+
+مهاجرت `0013_split_blocking` اطلاعات و نقاط پیشرفت jobهای قبلی مسدودسازی را حفظ می‌کند و اجرای downgrade را رد می‌کند. پیش از ارتقا بکاپ بگیرید و بازیابی آن را روی مقصد جدا بررسی کنید. برای بازگشت از بخش «بازگشت» همین راهنما پیروی کنید. `alembic stamp` و ویرایش دستی revision ممنوع است مگر طرح جداگانه‌ای روی نسخهٔ آزمایشی تأیید شده باشد.
+
+پس از ارتقا، مدیر یا همکاری که توکن قدیمی‌اش رکورد نشست فعال و متناظر در پایگاه ندارد، باید یک‌بار با همان حساب دوباره وارد شود. نشست با توکن معتبر و رکورد فعال می‌تواند ادامه پیدا کند. برنامه نشست و تاریخچهٔ ورود را از فعالیت واقعی ثبت می‌کند و برای توکن‌های قدیمی رکورد ساختگی نمی‌سازد.
 
 ## فرمان‌ها
 
@@ -21,6 +25,8 @@ bash scripts/bootstrap.sh --confirm-database
 bash scripts/reset-admin-password.sh --confirm-database USERNAME
 bash scripts/backup.sh
 ```
+
+پس از شروع یا ارتقا به `v1.1.8`، در نصب مدیریت‌شده `sudo partnerconsole status` را اجرا کنید. خط `partner-ban: ready` یعنی worker مسدودسازی اشتراک‌ها بررسی آمادگی را گذرانده است. وقتی بررسی API و وب هم موفق باشد، `health: ok` نمایش داده می‌شود. اگر worker متوقف است یا `partner-ban: not ready` می‌بینید، خروجی worker را با `sudo partnerconsole logs` بررسی کنید.
 
 reset رمز را مخفی می‌پرسد، کاربر جدید نمی‌سازد و مهاجرت نمی‌کند. تغییر رمز، تمام نشست‌های همان حساب را اتمی باطل می‌کند و ورود مجدد لازم است. در صفحهٔ امنیت می‌توان یک نشست یا سایر نشست‌های حساب خود را باطل کرد؛ مدیر نشست‌های همکار منتخب را بدون ورود به حساب او می‌بیند و باطل می‌کند. `SECRET_KEY` و `PANEL_ENCRYPTION_KEY` را برای بستن نشست نچرخانید. برای نگهداری رمز مدیریتی CLI ابتدا schema را تا head آماده کنید.
 

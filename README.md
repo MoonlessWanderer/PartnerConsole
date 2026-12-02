@@ -58,11 +58,13 @@ These commands describe the installed stable release.
 | `sudo partnerconsole start` | Start the application |
 | `sudo partnerconsole stop` | Stop the application |
 | `sudo partnerconsole restart` | Restart the application |
-| `sudo partnerconsole status` | Check processes and API health |
+| `sudo partnerconsole status` | Check API and web health and subscription-blocking worker readiness |
 | `sudo partnerconsole logs` | Show recent application logs |
 | `sudo partnerconsole update` | Find and apply the latest stable PartnerConsole release on GitHub |
 | `sudo partnerconsole domain` | Open Domain & SSL in an interactive terminal |
 | `sudo partnerconsole credentials` | Maintain the administrator credentials through an interactive prompt |
+
+After starting or upgrading `v1.1.8`, check `sudo partnerconsole status` for `partner-ban: ready`. This line confirms that the subscription-blocking worker passed the readiness check. The status command reports `health: ok` when the API and web checks also pass. If the worker is stopped or reports `partner-ban: not ready`, check `sudo partnerconsole logs` and look for the worker output.
 
 ### Upgrade an existing installation
 
@@ -97,7 +99,7 @@ sudo bash ./partnerconsole.sh update &&
 sudo partnerconsole status
 ```
 
-Update checks the target tag and package digest, detects local changes to managed files, and rebuilds the web client with the existing `config/web.env`. It keeps the configured database and application settings. After Update, sign in using the existing account, refresh any open tabs, and review a fresh quote before confirming a paid action.
+Update checks the target tag and package digest, detects local changes to managed files, and rebuilds the web client with the existing `config/web.env`. It keeps the configured database and application settings. After Update, refresh any open tabs. Sign in again with your existing account if prompted, and review a fresh quote before confirming a paid action.
 
 For manual installation and recovery, see the [manual installation guide](dev/docs/guides/INSTALL.md) and [production maintenance procedure](dev/docs/guides/production-bootstrap.md).
 
@@ -138,6 +140,8 @@ Next.js embeds `NEXT_PUBLIC_API_BASE` in the browser JavaScript at build time. W
 
 Stop the application before creating a database backup with `sudo partnerconsole backup`. The Backup & Restore menu also lists backups and their checksum status. Store the database dump and protected copies of the configuration and encryption keys. Restore requires an intact backup and a planned outage. A MySQL import can leave the target partially imported if it fails.
 
+The Alembic head for `v1.1.8` is `0013_split_blocking`. After upgrading to this release, `alembic_version.version_num` should show that revision. When verifying a restored backup, compare the recorded revision with the release that created the backup. A pre-upgrade backup can legitimately contain an earlier revision.
+
 See the [production recovery procedure](dev/docs/guides/production-bootstrap.md) for the database and recovery checks.
 
 ## Admin credentials
@@ -150,7 +154,9 @@ For manual installations, use `bash scripts/reset-admin-password.sh --confirm-da
 
 Administrator and partner sessions on the same web origin share browser storage. The most recent sign-in replaces the saved session across tabs in the same profile. Use two separate browser profiles to stay signed in to both roles.
 
-The Account / Security screens list server-recorded sessions and recent sign-ins. Users may revoke an individual or other session; administrators may revoke sessions and reset passwords of the selected partner without signing in as them. Password changes revoke every session of the affected account. A legacy token without a corresponding session row is not migrated into a fabricated session: after upgrading to Alembic head `0009_account_notices`, users must sign in once again. Session/history records begin with actual activity in this version.
+The Account / Security screens list server-recorded sessions and recent sign-ins. Users may revoke an individual session or their other sessions. Administrators may revoke sessions and reset passwords of the selected partner without signing in as them. Password changes revoke every session of the affected account.
+
+After an upgrade, administrators and partners whose legacy tokens lack a matching active session record must sign in once with their existing credentials. A session with a valid token and a matching active record can continue. PartnerConsole records sessions and sign-in history from actual activity and does not backfill them from legacy tokens.
 
 The installable PWA caches public build assets and an offline explanation only. API and private navigation responses are network-only; purchases, adjustments and other mutations do not execute or queue offline.
 
@@ -260,7 +266,7 @@ Backend and frontend tests live under `dev/tests/`. The simulated V2Board panel 
 
 - Use a random `SECRET_KEY` of at least 32 characters and an initial administrator password between 12 and 200 characters. Use independent, random values for optional JWT and panel encryption keys. Preserve the key that protects existing panel credentials when planning a rotation.
 - Use `ENVIRONMENT=production` and exact HTTPS origins in `CORS_ORIGINS`. The application uses Bearer tokens and currently stores them in browser local storage. Trust forwarded client IPs only from the designated reverse proxy.
-- Login throttling and session revocation persist in the database. Login allows up to eight attempts per account and role and 40 per IP and role within ten minutes. The default API limit is 120 requests per minute per account and role. Logout revokes the current session; account password changes revoke all sessions for that account. `0005_security_state` introduces throttle/revocation storage, and `0007_account_sessions` adds durable sessions and login history. The current migration head is `0009_account_notices`. Keep pre-upgrade backups and restore only in a separate, explicitly selected database; prior tokens without a session row require reauthentication after upgrade.
+- Login throttling and session revocation persist in the database. Login allows up to eight attempts per account and role and 40 per IP and role within ten minutes. The default API limit is 120 requests per minute per account and role. Logout revokes the current session. Account password changes revoke all sessions for that account. `0005_security_state` introduces throttle/revocation storage, and `0007_account_sessions` adds durable sessions and login history. See [Browser sessions](#browser-sessions) for when to sign in again after an upgrade. Keep pre-upgrade backups and verify recovery in a separate, explicitly selected database.
 - Private V2Board destinations require an exact allowlisted origin in `PANEL_PRIVATE_ORIGINS`. Public production origins use HTTPS. The client checks the IP used for each connection, rejects redirects and unsafe addresses, and requires an uncompressed response of at most 2 MiB. Invalid upstream data does not establish that a subscription was deleted.
 - Keep backups and environment files outside version control. Verify the published installer hash before running it as root.
 
